@@ -190,8 +190,10 @@ void DrawGrille(CinematicBitmap * bitmap, Color col, int fx, CinematicLight * li
 	}
 	
 	CinematicFadeOut fo;
-	bool fadeEdges = (config.interface.cinematicWidescreenMode == CinematicFadeEdges)
-		&& (fade.left != 0.f || fade.right != 0.f || fade.top != 0.f || fade.bottom != 0.f);
+	// Arx Reborn: when fullscreen cover-zoom is active, edges extend beyond the viewport,
+	// so fading bitmap borders to black is disabled to avoid dark vignettes on panned frames.
+	bool fadeEdges = false;
+	ARX_UNUSED(fade);
 	if(fadeEdges) {
 		fo = fade;
 		float fade_witdh = 128.f;
@@ -273,6 +275,48 @@ void Cinematic::Render(PlatformDuration frameDuration) {
 		GRenderer->SetScissor(Rect(Vec2i((g_size.width() - w) / 2, 0), w, g_size.height()));
 	}
 	
+	auto prepareFullscreenCinematicCamera = [&](const Vec3f & camPos, float camRoll,
+	                                            const CinematicBitmap * bmp, const Vec3f & gridPos,
+	                                            int activeFx) {
+		m_camera.focal = 350.f;
+		m_camera.m_pos = camPos;
+		m_camera.angle.setPitch(0);
+		m_camera.angle.setYaw(0);
+		m_camera.angle.setRoll(camRoll);
+		PrepareCamera(&m_camera, g_size);
+		
+		if(config.interface.cinematicWidescreenMode == CinematicLetterbox || !bmp
+		   || bmp->m_size.x <= 0 || bmp->m_size.y <= 0) {
+			return;
+		}
+		float dz = std::abs(gridPos.z - camPos.z);
+		if(dz <= 1.f) {
+			return;
+		}
+		float margin = ((activeFx & CinematicFxPreMask) == FX_DREAM) ? 24.f : 2.f;
+		float halfW = std::max(1.f, float(bmp->m_size.x) * 0.5f - std::abs(camPos.x - gridPos.x) - margin);
+		float halfH = std::max(1.f, float(bmp->m_size.y) * 0.5f - std::abs(camPos.y - gridPos.y) - margin);
+		float ndcHalfW = (halfW / dz) * g_preparedCamera.m_viewToClip[0][0];
+		float ndcHalfH = (halfH / dz) * (-g_preparedCamera.m_viewToClip[1][1]);
+		float zoom = 1.f;
+		if(ndcHalfW > 0.05f && ndcHalfW < 1.f) {
+			zoom = std::max(zoom, 1.f / ndcHalfW);
+		}
+		if(ndcHalfH > 0.05f && ndcHalfH < 1.f) {
+			zoom = std::max(zoom, 1.f / ndcHalfH);
+		}
+		// Account for camera roll by slightly expanding cover zoom when rotated
+		if(std::abs(camRoll) > 0.1f) {
+			float rad = glm::radians(std::abs(camRoll));
+			zoom *= (std::abs(glm::cos(rad)) + std::abs(glm::sin(rad)));
+		}
+		zoom = glm::clamp(zoom, 1.f, 2.8f);
+		if(zoom > 1.001f) {
+			m_camera.focal = 350.f * zoom;
+			PrepareCamera(&m_camera, g_size);
+		}
+	};
+	
 	UseRenderState state(render2D());
 	UseTextureState textureState(TextureStage::FilterLinear, TextureStage::WrapClamp);
 	GRenderer->GetTextureStage(0)->setAlphaOp(TextureStage::OpModulate);
@@ -312,34 +356,7 @@ void Cinematic::Render(PlatformDuration frameDuration) {
 	}
 	
 	arx_assert(isallfinite(m_pos));
-	m_camera.focal = 350.f;
-	m_camera.m_pos = m_pos;
-	m_camera.angle.setPitch(0);
-	m_camera.angle.setYaw(0);
-	m_camera.angle.setRoll(angz);
-	PrepareCamera(&m_camera, g_size);
-	
-	// Arx Reborn: uniformly zoom 2D .cin scenes to cover the full widescreen/Retina viewport
-	// without black letterbox/pillarbox bars or aspect-ratio stretching.
-	if(config.interface.cinematicWidescreenMode != CinematicLetterbox && tb && tb->m_size.x > 0 && tb->m_size.y > 0) {
-		float dz = std::abs(posgrille.z - m_pos.z);
-		if(dz > 1.f) {
-			float ndcHalfW = (float(tb->m_size.x) * 0.5f / dz) * g_preparedCamera.m_viewToClip[0][0];
-			float ndcHalfH = (float(tb->m_size.y) * 0.5f / dz) * (-g_preparedCamera.m_viewToClip[1][1]);
-			float zoom = 1.f;
-			if(ndcHalfW > 0.01f && ndcHalfW < 1.f) {
-				zoom = std::max(zoom, 1.f / ndcHalfW);
-			}
-			if(ndcHalfH > 0.01f && ndcHalfH < 1.f) {
-				zoom = std::max(zoom, 1.f / ndcHalfH);
-			}
-			zoom = glm::clamp(zoom, 1.f, 2.5f);
-			if(zoom > 1.001f) {
-				m_camera.focal = 350.f * zoom;
-				PrepareCamera(&m_camera, g_size);
-			}
-		}
-	}
+	prepareFullscreenCinematicCamera(m_pos, angz, tb, posgrille, fx);
 	
 	int alpha = int(a * 255.f);
 	
@@ -379,34 +396,14 @@ void Cinematic::Render(PlatformDuration frameDuration) {
 	// Second pass
 	if(force & 1) {
 		switch(ti) {
-			case INTERP_NO:
+			case INTERP_NO: {
 				arx_assert(isallfinite(m_nextPos));
-				
-				m_camera.focal = 350.f;
-				m_camera.m_pos = m_nextPos;
-				m_camera.angle.setPitch(0);
-				m_camera.angle.setYaw(0);
-				m_camera.angle.setRoll(m_nextAngz);
-				PrepareCamera(&m_camera, g_size);
-				if(config.interface.cinematicWidescreenMode != CinematicLetterbox
-				   && m_nextNumbitmap >= 0 && size_t(m_nextNumbitmap) < m_bitmaps.size()
-				   && m_bitmaps[m_nextNumbitmap]) {
-					CinematicBitmap * nextTb = m_bitmaps[m_nextNumbitmap].get();
-					float dz = std::abs(m_nextPosgrille.z - m_nextPos.z);
-					if(dz > 1.f && nextTb->m_size.x > 0 && nextTb->m_size.y > 0) {
-						float ndcHalfW = (float(nextTb->m_size.x) * 0.5f / dz) * g_preparedCamera.m_viewToClip[0][0];
-						float ndcHalfH = (float(nextTb->m_size.y) * 0.5f / dz) * (-g_preparedCamera.m_viewToClip[1][1]);
-						float zoom = 1.f;
-						if(ndcHalfW > 0.01f && ndcHalfW < 1.f) zoom = std::max(zoom, 1.f / ndcHalfW);
-						if(ndcHalfH > 0.01f && ndcHalfH < 1.f) zoom = std::max(zoom, 1.f / ndcHalfH);
-						zoom = glm::clamp(zoom, 1.f, 2.5f);
-						if(zoom > 1.001f) {
-							m_camera.focal = 350.f * zoom;
-							PrepareCamera(&m_camera, g_size);
-						}
-					}
-				}
+				const CinematicBitmap * nextTb = (m_nextNumbitmap >= 0 && size_t(m_nextNumbitmap) < m_bitmaps.size())
+				                                 ? m_bitmaps[m_nextNumbitmap].get()
+				                                 : nullptr;
+				prepareFullscreenCinematicCamera(m_nextPos, m_nextAngz, nextTb, m_nextPosgrille, m_nextFx);
 				break;
+			}
 			case INTERP_LINEAR:
 			case INTERP_BEZIER:
 				break;
