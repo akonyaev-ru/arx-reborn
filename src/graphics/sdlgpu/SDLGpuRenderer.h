@@ -198,6 +198,8 @@ public:
 	void end3DScene() override;
 	[[nodiscard]] bool usesGpuDynamicLighting() const override { return m_postProcessEnabled && m_in3DScene; }
 	[[nodiscard]] size_t getMaxTextureSize() const override { return 16384; }
+	void setRemasterGraphics(bool enabled) override;
+	[[nodiscard]] bool isRemasterGraphicsEnabled() const override { return m_requestedPostProcess; }
 	[[nodiscard]] bool supportsSrgbAlbedo() const { return m_srgbAlbedoSupported; }
 	
 	void present();
@@ -344,6 +346,8 @@ private:
 	SDL_GPUTextureFormat m_depthFormat;
 	bool m_depthSampleable;
 	bool m_srgbAlbedoSupported;
+	bool m_hdrSupported;
+	bool m_requestedPostProcess;
 	bool m_postProcessEnabled;
 	
 	SDL_GPUShader * m_vsTL;

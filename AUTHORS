@@ -1,4 +1,10 @@
 
+~Arx Reborn (Open-Source Remaster Fork)
+
+Modified 2026 by the Arx Reborn Contributors (native SDL3 + SDL_GPU Metal/Vulkan PBR/HDR renderer, dynamic shadows, volumetric fog, and 4x AI-PBR asset pipeline).
+Based on Arx Libertatis 1.3-dev and the Arx Fatalis GPLv3 source code.
+
+
 ~Thanks for playing Arx Libertatis!
 
 This version of Arx Fatalis has been created by various community members in their spare time.

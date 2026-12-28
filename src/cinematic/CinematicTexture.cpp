@@ -148,14 +148,14 @@ std::unique_ptr<CinematicBitmap> CreateCinematicBitmap(const res::path & path, i
 		while(nbxx) {
 			int w2 = (w - cinMaxSize.x) < 0 ? w : cinMaxSize.x;
 
-			const int logX = bi->m_size.x - w;
-			const int logY = bi->m_size.y - h;
-			const int srcX0 = (logX * imgSize.x) / std::max(1, bi->m_size.x);
-			const int srcY0 = (logY * imgSize.y) / std::max(1, bi->m_size.y);
-			const int srcX1 = ((logX + w2) * imgSize.x) / std::max(1, bi->m_size.x);
-			const int srcY1 = ((logY + h2) * imgSize.y) / std::max(1, bi->m_size.y);
-			const size_t tileW = size_t(std::max(1, srcX1 - srcX0));
-			const size_t tileH = size_t(std::max(1, srcY1 - srcY0));
+			const s32 logX = bi->m_size.x - w;
+			const s32 logY = bi->m_size.y - h;
+			const s32 srcX0 = (logX * imgSize.x) / std::max<s32>(1, bi->m_size.x);
+			const s32 srcY0 = (logY * imgSize.y) / std::max<s32>(1, bi->m_size.y);
+			const s32 srcX1 = ((logX + w2) * imgSize.x) / std::max<s32>(1, bi->m_size.x);
+			const s32 srcY1 = ((logY + h2) * imgSize.y) / std::max<s32>(1, bi->m_size.y);
+			const size_t tileW = size_t(std::max<s32>(1, srcX1 - srcX0));
+			const size_t tileH = size_t(std::max<s32>(1, srcY1 - srcY0));
 
 			Texture * tex = GRenderer->createTexture();
 			tex->create(tileW, tileH, cinematicImage.getFormat());

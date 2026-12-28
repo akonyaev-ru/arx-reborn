@@ -233,6 +233,16 @@ bool addSearchRoot(std::vector<path> & result, const path & dir, bool filter) {
 		}
 	}
 	
+	// Mount Remaster override pack and core engine resources ahead of .pak archives
+	path remasterSubdir = dir / "mods" / "remaster";
+	if(addSearchPath(result, remasterSubdir, filter)) {
+		LogDebug("got remaster data dir: " << remasterSubdir);
+	}
+	path coreSubdir = dir / "data" / "core";
+	if(addSearchPath(result, coreSubdir, filter)) {
+		LogDebug("got core data dir: " << coreSubdir);
+	}
+	
 	// Add "data" subdirectory or dirs referenced in "data" file
 	path subdir = dir / "data";
 	if(addSearchPath(result, subdir, filter)) {
@@ -308,6 +318,18 @@ std::vector<path> SystemPaths::getSearchPaths(bool filter) const {
 				LogDebug("got data dir from exe: " << exepath << " + " << p << " -> " << dir);
 			} else {
 				LogDebug("ignoring data dir from exe: " << exepath << " + " << p << " -> " << dir);
+			}
+		}
+		if(!ignored) {
+			const path bundleAndProjectRoots[] = {
+				exedir.parent() / "Resources",             // macOS Arx Reborn.app/Contents/Resources
+				exedir.parent(),                           // <repo>/build/arx -> <repo>
+				exedir.parent().parent().parent(),         // directory containing Arx Reborn.app
+			};
+			for(const path & root : bundleAndProjectRoots) {
+				if(!root.empty() && addSearchRoot(result, root, filter)) {
+					LogDebug("got bundle/project data dir from exe: " << root);
+				}
 			}
 		}
 	}

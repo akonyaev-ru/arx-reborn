@@ -201,11 +201,13 @@ mark_as_advanced(
 
 # Default runtime user and data directories
 if(WIN32)
-	set(USER_DIR          "Arx Libertatis"                CACHE STRING "User dir names")
+	set(DATA_DIR          "Arx Reborn;Arx Fatalis"        CACHE STRING "Data dir names")
+	set(DATA_DIR_PREFIXES "C:/Program Files (x86)/Steam/steamapps/common;C:/Program Files/Steam/steamapps/common;C:/GOG Games" CACHE STRING "Data dir paths")
+	set(USER_DIR          "Arx Reborn"                    CACHE STRING "User dir names")
 elseif(MACOS)
-	set(DATA_DIR          "ArxLibertatis"                 CACHE STRING "Data dir names")
-	set(DATA_DIR_PREFIXES "/Applications"                 CACHE STRING "Data dir paths")
-	set(USER_DIR          "ArxLibertatis"                 CACHE STRING "User dir names")
+	set(DATA_DIR          "ArxReborn:Arx Fatalis"         CACHE STRING "Data dir names")
+	set(DATA_DIR_PREFIXES "$HOME/Library/Application Support/Steam/steamapps/common:/Applications" CACHE STRING "Data dir paths")
+	set(USER_DIR          "ArxReborn"                     CACHE STRING "User dir names")
 	set(USER_DIR_PREFIXES "$HOME/Library/Application Support" CACHE STRING "User dir paths")
 else()
 	set(DATA_DIR

@@ -124,6 +124,7 @@ public:
 	struct {
 		
 		std::string renderer;
+		bool remasterGraphics;
 		
 		bool fullscreen;
 		DisplayMode mode;

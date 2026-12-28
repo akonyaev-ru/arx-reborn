@@ -109,6 +109,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "graphics/texture/TextureStage.h"
 
 #include "gui/Console.h"
+#include "gui/MainMenu.h"
 #include "gui/book/Book.h"
 #include "gui/Cursor.h"
 #include "gui/Hud.h"
@@ -611,6 +612,7 @@ static void loadCinematicOption(const std::string & cinematicFile) {
 ARX_PROGRAM_OPTION_ARG("loadcinematic", "", "Load and play a 2D .cin cinematic", &loadCinematicOption, "CINFILE")
 
 static std::string g_benchmarkUiMode;
+static MENUSTATE g_pendingBenchmarkMenuPage = Page_None;
 static void setBenchmarkUiMode(const std::string & uiMode) {
 	g_benchmarkUiMode = uiMode;
 }
@@ -1248,6 +1250,9 @@ void ArxGame::doFrame() {
 		if(!g_benchmarkUiMode.empty()) {
 			if(g_benchmarkUiMode == "menu") {
 				ARX_MENU_Launch(false);
+			} else if(g_benchmarkUiMode == "options_render") {
+				ARX_MENU_Launch(false);
+				g_pendingBenchmarkMenuPage = Page_OptionsRender;
 			} else {
 				TRUE_PLAYER_MOUSELOOK_ON = false;
 				player.rune_flags = RuneFlags::all();
@@ -2042,6 +2047,10 @@ void ArxGame::render() {
 	if(ARXmenu.mode() != Mode_InGame) {
 		benchmark::begin(benchmark::Menu);
 		ARX_Menu_Render();
+		if(g_pendingBenchmarkMenuPage != Page_None && g_mainMenu) {
+			g_mainMenu->requestPage(g_pendingBenchmarkMenuPage);
+			g_pendingBenchmarkMenuPage = Page_None;
+		}
 	} else if(isInCinematic()) {
 		benchmark::begin(benchmark::Cinematic);
 		cinematicRender();

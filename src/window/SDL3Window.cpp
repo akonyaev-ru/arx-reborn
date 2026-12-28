@@ -36,6 +36,7 @@
 #include <shellapi.h>
 #endif
 
+#include "core/Benchmark.h"
 #include "core/Config.h"
 #include "core/Version.h"
 #include "gui/Credits.h"
@@ -126,6 +127,11 @@ bool SDL3Window::initializeFramework() {
 	#endif
 	
 	SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+	#if ARX_PLATFORM == ARX_PLATFORM_MACOS
+	if(!SDL_getenv("SDL_VIDEO_MAC_FULLSCREEN_SPACES")) {
+		SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
+	}
+	#endif
 	
 	m_minimizeOnFocusLost = getInitialSDL3Setting(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, Enabled);
 	m_allowScreensaver = getInitialSDL3Setting(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, Disabled);
@@ -491,6 +497,9 @@ void SDL3Window::setTitle(const std::string & title) {
 }
 
 bool SDL3Window::setVSync(int vsync) {
+	if(benchmark::isEnabled()) {
+		vsync = 0;
+	}
 	if(m_gpuRenderer) {
 		m_vsync = vsync;
 		return m_gpuRenderer->setVSync(vsync);

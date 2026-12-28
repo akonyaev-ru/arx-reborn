@@ -470,6 +470,8 @@ SDLGpuRenderer::SDLGpuRenderer(SDL_Window * window)
 	, m_depthFormat(SDL_GPU_TEXTUREFORMAT_D32_FLOAT)
 	, m_depthSampleable(false)
 	, m_srgbAlbedoSupported(false)
+	, m_hdrSupported(false)
+	, m_requestedPostProcess(true)
 	, m_postProcessEnabled(true)
 	, m_vsTL(nullptr)
 	, m_vsSMY(nullptr)
@@ -669,8 +671,9 @@ bool SDLGpuRenderer::createDevice(SDL_Window * window, bool debugMode) {
 	
 	const SDL_GPUTextureUsageFlags hdrUsage =
 		SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
-	bool hdrSupported = SDL_GPUTextureSupportsFormat(m_device, m_hdrFormat, SDL_GPU_TEXTURETYPE_2D, hdrUsage);
-	m_postProcessEnabled = hdrSupported && !g_disablePostProcess;
+	m_hdrSupported = SDL_GPUTextureSupportsFormat(m_device, m_hdrFormat, SDL_GPU_TEXTURETYPE_2D, hdrUsage);
+	m_requestedPostProcess = config.video.remasterGraphics;
+	m_postProcessEnabled = m_hdrSupported && m_requestedPostProcess && !g_disablePostProcess;
 	
 	const SDL_GPUTextureUsageFlags srgbMipUsage =
 		SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
@@ -980,11 +983,17 @@ void SDLGpuRenderer::shutdown() {
 	resetFrameState();
 }
 
+void SDLGpuRenderer::setRemasterGraphics(bool enabled) {
+	m_requestedPostProcess = enabled;
+}
+
 void SDLGpuRenderer::ensureRenderTargets(u32 width, u32 height) {
+	m_postProcessEnabled = m_hdrSupported && m_requestedPostProcess && !g_disablePostProcess;
 	if(width == 0 || height == 0) {
 		return;
 	}
-	if(m_colorTarget && m_depthTarget && m_targetWidth == width && m_targetHeight == height) {
+	const bool needHdrTargets = m_postProcessEnabled && !m_hdrTarget;
+	if(m_colorTarget && m_depthTarget && !needHdrTargets && m_targetWidth == width && m_targetHeight == height) {
 		return;
 	}
 	releaseRenderTargets();

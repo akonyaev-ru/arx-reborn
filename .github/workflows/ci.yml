@@ -22,22 +22,20 @@ jobs:
         HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
       run: brew install cmake ninja boost freetype sdl3 libepoxy cppunit glm openal-soft
 
-    - name: Configure
+    - name: Build Release Bundle & Run Unit Tests
       run: |
-        cmake --version
-        cmake -G Ninja -B build \
-          -DDEVELOPER=ON \
-          -DWITH_SDL=3 \
-          -DWERROR=OFF \
-          -DICON_TYPE=none \
-          -DBUILD_CRASHHANDLER=OFF \
-          -DBUILD_CRASHREPORTER=OFF \
-          -DBUILD_PROFILER=OFF \
-          -DOPENAL_LIBRARY=/opt/homebrew/opt/openal-soft/lib/libopenal.dylib \
-          -DOPENAL_INCLUDE_DIR=/opt/homebrew/opt/openal-soft/include/AL
+        chmod +x scripts/package-macos.sh
+        ./scripts/package-macos.sh --no-link-remaster
+        ./build-release/arxtest
+        mkdir -p dist/ArxReborn-macOS-arm64/tools
+        cp -R "dist/Arx Reborn.app" dist/ArxReborn-macOS-arm64/
+        cp -R tools/remaster_textures dist/ArxReborn-macOS-arm64/tools/
 
-    - name: Build & Test
-      run: cmake --build build
+    - name: Upload macOS arm64 Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ArxReborn-macOS-arm64
+        path: dist/ArxReborn-macOS-arm64
 
   windows-x64:
     name: Windows x64 (MSVC)
@@ -53,7 +51,6 @@ jobs:
           C:/vcpkg/installed
           ~/AppData/Local/vcpkg/archives
         key: vcpkg-win64-sdl3-v2
-        save-always: true
 
     - name: Install dependencies (vcpkg)
       shell: pwsh
@@ -71,25 +68,42 @@ jobs:
       with:
         arch: x64
 
-    - name: Configure
+    - name: Configure Release
       shell: pwsh
       run: |
         cmake --version
         $vcpkgInstalled = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows"
-        cmake -G Ninja -B build `
+        cmake -G Ninja -B build-release `
+          -DCMAKE_BUILD_TYPE=Release `
           -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
           -DCMAKE_PREFIX_PATH="$vcpkgInstalled" `
-          -DDEVELOPER=ON `
+          -DDEVELOPER=OFF `
+          -DBUILD_TESTS=ON `
           -DWITH_SDL=3 `
           -DWERROR=OFF `
           -DUSE_STATIC_LIBS=OFF `
           -DICON_TYPE=none `
           -DBUILD_CRASHHANDLER=OFF `
           -DBUILD_CRASHREPORTER=OFF `
-          -DBUILD_PROFILER=OFF
+          -DBUILD_PROFILER=OFF `
+          -DINSTALL_BLENDER_PLUGIN=OFF
 
-    - name: Build & Test
+    - name: Build, Test & Stage Windows Bundle
       shell: pwsh
       run: |
-        $env:PATH = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin;$env:PATH"
-        cmake --build build
+        $vcpkgBin = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin"
+        $env:PATH = "$vcpkgBin;$env:PATH"
+        cmake --build build-release
+        .\build-release\arxtest.exe
+        New-Item -ItemType Directory -Force -Path dist\ArxReborn-Windows-x64\data, dist\ArxReborn-Windows-x64\tools | Out-Null
+        Copy-Item build-release\arx.exe, build-release\arxunpak.exe -Destination dist\ArxReborn-Windows-x64\ -ErrorAction SilentlyContinue
+        Copy-Item "$vcpkgBin\*.dll" -Destination dist\ArxReborn-Windows-x64\
+        Copy-Item -Recurse data\core -Destination dist\ArxReborn-Windows-x64\data\core
+        Copy-Item -Recurse tools\remaster_textures -Destination dist\ArxReborn-Windows-x64\tools\remaster_textures
+        Copy-Item LICENSE, COPYING, AUTHORS -Destination dist\ArxReborn-Windows-x64\
+
+    - name: Upload Windows x64 Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ArxReborn-Windows-x64
+        path: dist/ArxReborn-Windows-x64

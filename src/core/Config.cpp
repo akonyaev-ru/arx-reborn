@@ -94,6 +94,7 @@ constexpr const int
 
 constexpr const bool
 	fullscreen = true,
+	remasterGraphics = true,
 	viewBobbing = true,
 	screenShake = true,
 	showCrosshair = true,
@@ -103,7 +104,11 @@ constexpr const bool
 	hudScaleInteger = true,
 	bookScaleInteger = false,
 	cursorScaleInteger = true,
+	#if ARX_PLATFORM == ARX_PLATFORM_MACOS
+	minimizeOnFocusLost = false,
+	#else
 	minimizeOnFocusLost = true,
+	#endif
 	eax = true,
 	muteOnFocusLost = false,
 	invertMouse = false,
@@ -207,6 +212,7 @@ constexpr const std::string_view
 // Video options
 constexpr const std::string_view
 	renderer = "renderer",
+	remasterGraphics = "remaster_graphics",
 	resolution = "resolution",
 	refreshRate = "refresh_rate",
 	fullscreen = "full_screen",
@@ -468,6 +474,7 @@ bool Config::save() {
 		writer.writeKey(Key::resolution, oss.str());
 	}
 	writer.writeKey(Key::refreshRate, int(video.mode.refresh));
+	writer.writeKey(Key::remasterGraphics, video.remasterGraphics);
 	writer.writeKey(Key::fullscreen, video.fullscreen);
 	writer.writeKey(Key::levelOfDetail, video.levelOfDetail);
 	writer.writeKey(Key::fogDistance, video.fogDistance);
@@ -590,6 +597,7 @@ bool Config::init(const fs::path & file) {
 	
 	// Get video settings
 	video.renderer = reader.getKey(Section::Video, Key::renderer, Default::renderer);
+	video.remasterGraphics = reader.getKey(Section::Video, Key::remasterGraphics, Default::remasterGraphics);
 	std::string_view resolution = reader.getKey(Section::Video, Key::resolution, Default::resolution);
 	if(resolution == "auto") {
 		video.mode.resolution = Vec2i(0);

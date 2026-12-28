@@ -36,7 +36,7 @@ CycleTextWidget::CycleTextWidget(const Vec2f & size, Font * font, std::string_vi
 	, m_left(std::make_unique<ButtonWidget>(Vec2f(size.y), "graph/interface/menus/menu_slider_button_left"))
 	, m_right(std::make_unique<ButtonWidget>(Vec2f(size.y), "graph/interface/menus/menu_slider_button_right"))
 	, m_font(entryFont ? entryFont : font)
-	, m_content(10 * size.y / 2, size.y)
+	, m_content(3.2f * size.y, size.y)
 	, m_value(0)
 {
 	
@@ -81,7 +81,8 @@ void CycleTextWidget::addEntry(std::string_view label) {
 	}
 	m_rect.bottom = m_rect.top + std::max(m_rect.height(), widget->m_rect.height());
 	
-	m_content.left = m_content.right - std::max(m_content.width(), widget->m_rect.width());
+	const float entryWidth = widget->m_rect.width() + 0.6f * m_left->m_rect.width();
+	m_content.left = m_content.right - std::max(m_content.width(), entryWidth);
 	m_content.bottom = m_content.top + m_rect.height();
 	
 	if(!m_label) {

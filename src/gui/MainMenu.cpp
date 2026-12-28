@@ -922,17 +922,41 @@ public:
 			slider->valueChanged = [](int pos, std::string_view /* string */) {
 				switch(pos) {
 					case 0:  config.video.renderer = "auto"; break;
-					case 1:  config.video.renderer = "OpenGL";  break;
+					case 1:  config.video.renderer = "SDL_GPU"; break;
+					case 2:  config.video.renderer = "OpenGL"; break;
 					default: arx_unreachable();
 				}
 			};
 			slider->addEntry("Auto-Select");
 			slider->selectLast();
+			#if ARX_PLATFORM == ARX_PLATFORM_MACOS
+			slider->addEntry("SDL_GPU (Metal)");
+			#else
+			slider->addEntry("SDL_GPU (Vulkan)");
+			#endif
+			if(config.video.renderer == "SDL_GPU" || config.video.renderer == "Metal"
+			   || config.video.renderer == "Vulkan" || config.video.renderer == "D3D12") {
+				slider->selectLast();
+			}
 			slider->addEntry("OpenGL");
 			if(config.video.renderer == "OpenGL") {
 				slider->selectLast();
 			}
 			addCenter(std::move(slider));
+		}
+		
+		{
+			const bool isRu = (config.interface.language.compare(0, 2, "ru") == 0);
+			std::string_view label = isRu ? "Ремастер HDR / PBR / Тени" : "Remaster HDR / PBR / Shadows";
+			auto cb = std::make_unique<CheckboxWidget>(checkboxSize(), hFontMenu, label);
+			cb->setChecked(config.video.remasterGraphics);
+			cb->stateChanged = [](bool checked) {
+				config.video.remasterGraphics = checked;
+				if(GRenderer) {
+					GRenderer->setRemasterGraphics(checked);
+				}
+			};
+			addCenter(std::move(cb));
 		}
 		
 		addCenter(std::make_unique<Spacer>(hFontMenu->getLineHeight() / 2));
@@ -1832,7 +1856,21 @@ void MainMenu::init() {
 	
 	m_background = TextureContainer::LoadUI("graph/interface/menus/menu_main_background", TextureContainer::NoColorKey);
 	
-	Vec2f pos = RATIO_2(Vec2f(370, 100));
+	const std::string_view mainMenuLabels[] = {
+		getLocalised("system_menus_main_resumegame"),
+		getLocalised("system_menus_main_newquest"),
+		getLocalised("system_menus_main_editquest"),
+		getLocalised("system_menus_main_options"),
+		getLocalised("system_menus_main_credits"),
+		getLocalised("system_menus_main_quit"),
+	};
+	s32 maxLabelWidth = 0;
+	for(std::string_view lbl : mainMenuLabels) {
+		maxLabelWidth = std::max<s32>(maxLabelWidth, hFontMainMenu->getTextSize(lbl).width());
+	}
+	const float rightMargin = 12.f * minSizeRatio();
+	const float maxSafeX = std::max(RATIO_X(348.f), float(g_size.right) - rightMargin - float(maxLabelWidth));
+	Vec2f pos(std::min(RATIO_X(370.f), maxSafeX), RATIO_Y(100.f));
 	float yOffset = RATIO_Y(50);
 	
 	{
