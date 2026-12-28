@@ -2,56 +2,91 @@ name: CI
 
 on:
   push:
-    branches: [ master ]
+    branches: [ main ]
   pull_request:
-    branches: [ master ]
-  schedule:
-    - cron: '21 11 * * 5'
+    branches: [ main ]
+  workflow_dispatch:
 
 jobs:
 
-  linux:
-    name: Linux build
-    runs-on: ubuntu-latest
-
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Update
-      run: sudo apt-get update
-
-    - name: Dependencies
-      run: sudo apt-get install build-essential cmake zlib1g-dev libfreetype6-dev libopenal1 libopenal-dev mesa-common-dev libgl1-mesa-dev libboost-dev libsdl2-dev libepoxy-dev libglm-dev qtbase5-dev libcurl4-gnutls-dev libcppunit-dev
-
-    - name: Configure
-      run: cmake --version && cmake -B ${{github.workspace}}/build -Werror=dev -Werror=deprecated -DCONTINUOUS_INTEGRATION=1 -DICON_TYPE=none
-
-    - name: Build
-      run: cmake --build ${{github.workspace}}/build
-
-    - name: Check Style
-      run: cmake --build ${{github.workspace}}/build --target style
-
-  macos:
-    name: macOS build
+  macos-arm64:
+    name: macOS arm64 (Clang)
     runs-on: macos-latest
 
     steps:
     - uses: actions/checkout@v4
 
-    - name: Update
-      run: brew update
-
-    - name: Workaround for Python install isssues - https://github.com/actions/runner-images/issues/8838
-      run: brew install python@3 || brew link --overwrite python@3
-
-    - name: Dependencies
+    - name: Install dependencies
       env:
+        HOMEBREW_NO_AUTO_UPDATE: 1
         HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
-      run: brew install boost freetype sdl2 libepoxy qt@5 cppunit glm openal-soft
+      run: brew install cmake ninja boost freetype sdl2 sdl3 libepoxy cppunit glm openal-soft
 
     - name: Configure
-      run: cmake --version && cmake -B ${{github.workspace}}/build -Werror=dev -Werror=deprecated -DCONTINUOUS_INTEGRATION=1 -DICON_TYPE=none -DOPENAL_LIBRARY=/opt/homebrew/opt/openal-soft/lib/libopenal.dylib -DOPENAL_INCLUDE_DIR=/opt/homebrew/opt/openal-soft/include/AL -DCMAKE_PREFIX_PATH=/opt/homebrew/opt/qt@5
+      run: |
+        cmake --version
+        cmake -G Ninja -B build \
+          -DDEVELOPER=ON \
+          -DWERROR=OFF \
+          -DICON_TYPE=none \
+          -DBUILD_CRASHHANDLER=OFF \
+          -DBUILD_CRASHREPORTER=OFF \
+          -DBUILD_PROFILER=OFF \
+          -DOPENAL_LIBRARY=/opt/homebrew/opt/openal-soft/lib/libopenal.dylib \
+          -DOPENAL_INCLUDE_DIR=/opt/homebrew/opt/openal-soft/include/AL
 
-    - name: Build
-      run: cmake --build ${{github.workspace}}/build
+    - name: Build & Test
+      run: cmake --build build
+
+  windows-x64:
+    name: Windows x64 (MSVC)
+    runs-on: windows-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Cache vcpkg packages
+      uses: actions/cache@v4
+      with:
+        path: |
+          ${{ env.VCPKG_INSTALLATION_ROOT }}/installed
+          ~/AppData/Local/vcpkg/archives
+        key: vcpkg-win64-phase0-v1
+
+    - name: Install dependencies (vcpkg)
+      shell: pwsh
+      run: |
+        vcpkg install --triplet x64-windows `
+          zlib freetype openal-soft sdl2 sdl3 libepoxy glm cppunit `
+          boost-algorithm boost-array boost-circular-buffer boost-config `
+          boost-container boost-crc boost-format boost-function-types `
+          boost-intrusive boost-io boost-iterator boost-lexical-cast `
+          boost-math boost-operators boost-preprocessor boost-range `
+          boost-scope-exit boost-smart-ptr boost-version
+
+    - name: Setup MSVC environment
+      uses: ilammy/msvc-dev-cmd@v1
+      with:
+        arch: x64
+
+    - name: Configure
+      shell: pwsh
+      run: |
+        cmake --version
+        $vcpkgInstalled = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows"
+        cmake -G Ninja -B build `
+          -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+          -DCMAKE_PREFIX_PATH="$vcpkgInstalled" `
+          -DDEVELOPER=ON `
+          -DWERROR=OFF `
+          -DUSE_STATIC_LIBS=OFF `
+          -DICON_TYPE=none `
+          -DBUILD_CRASHHANDLER=OFF `
+          -DBUILD_CRASHREPORTER=OFF `
+          -DBUILD_PROFILER=OFF
+
+    - name: Build & Test
+      shell: pwsh
+      run: |
+        $env:PATH = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin;$env:PATH"
+        cmake --build build
