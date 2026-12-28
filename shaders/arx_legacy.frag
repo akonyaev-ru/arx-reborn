@@ -12,6 +12,7 @@ layout(set = 2, binding = 1) uniform sampler2D u_tex1;
 layout(set = 2, binding = 2) uniform sampler2D u_tex2;
 layout(set = 2, binding = 3) uniform sampler2D u_normalMap;
 layout(set = 2, binding = 4) uniform sampler2D u_ormMap;
+layout(set = 2, binding = 5) uniform sampler2D u_shadowAtlas;
 
 layout(set = 3, binding = 0) uniform FsUniforms {
 	vec4 fogColor;       // rgb = fog color, a = fog enabled (0 or 1)
@@ -27,7 +28,9 @@ struct GpuLight {
 
 layout(set = 3, binding = 1) uniform LightUniforms {
 	vec4 cameraPosAndCount; // xyz = camera world pos, w = active light count (0..16)
-	vec4 pbrParams;         // x = enablePbr (1 or 0), y = specStrength, z = reliefStrength, w = unused
+	vec4 pbrParams;         // x = enablePbr (1 or 0), y = specStrength, z = reliefStrength, w = shadowStrength
+	vec4 shadowPosNear[2];  // xyz = shadow light world pos, w = near plane
+	vec4 shadowMeta[2];     // x = far plane, y = enabled (0/1), z = lightIndex (-1 if none), w = pcfRadiusTexels
 	GpuLight lights[16];
 } uLights;
 
@@ -69,6 +72,10 @@ vec3 srgbToLinear(vec3 c) {
 	return mix(lo, hi, step(vec3(0.04045), c));
 }
 
+float ign(vec2 pixel) {
+	return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
+}
+
 // Christian Schuler cotangent frame for tangent-space normal mapping without vertex tangents
 mat3 cotangentFrame(vec3 N, vec3 p, vec2 uv) {
 	vec3 dp1 = dFdx(p);
@@ -106,6 +113,93 @@ vec3 evalGGXSpecular(vec3 N, vec3 V, vec3 L, vec3 F0, float roughness) {
 
 	vec3 F = F0 + (1.0 - F0) * pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0);
 	return (D * G * F) / (4.0 * NdotV * NdotL + 1e-4);
+}
+
+// 9-tap rotated Poisson-disk PCF soft shadow lookup in 6-face 2D shadow atlas (3x4 tiles of 512x512)
+float sampleShadowAtlasPCF(int slot, vec3 worldPos, vec3 Ng) {
+	if(uLights.shadowMeta[slot].y < 0.5) {
+		return 1.0;
+	}
+	vec3 lightPos = uLights.shadowPosNear[slot].xyz;
+	float zNear = uLights.shadowPosNear[slot].w;
+	float zFar = uLights.shadowMeta[slot].x;
+
+	// Normal offset bias avoids self-shadowing acne on angled stone masonry
+	vec3 toLightRaw = lightPos - worldPos;
+	float distRaw = length(toLightRaw);
+	if(distRaw <= zNear * 1.05 || distRaw >= zFar) {
+		return 1.0;
+	}
+	vec3 Ldir = toLightRaw / distRaw;
+	float slope = 1.0 - clamp(dot(Ng, Ldir), 0.0, 1.0);
+	vec3 biasedPos = worldPos + Ng * (2.5 + 7.5 * slope) + Ldir * 2.0;
+
+	vec3 v = biasedPos - lightPos;
+	vec3 av = abs(v);
+	float major = max(av.x, max(av.y, av.z));
+	if(major <= zNear || major >= zFar) {
+		return 1.0;
+	}
+
+	float col = 0.0;
+	float row = 0.0;
+	vec2 localUV = vec2(0.5);
+
+	if(av.x >= av.y && av.x >= av.z) {
+		if(v.x > 0.0) {
+			col = 0.0; row = 0.0;
+			localUV = vec2(0.5 - 0.5 * (v.z / av.x), 0.5 - 0.5 * (v.y / av.x));
+		} else {
+			col = 1.0; row = 0.0;
+			localUV = vec2(0.5 + 0.5 * (v.z / av.x), 0.5 - 0.5 * (v.y / av.x));
+		}
+	} else if(av.y >= av.x && av.y >= av.z) {
+		if(v.y > 0.0) {
+			col = 2.0; row = 0.0;
+			localUV = vec2(0.5 + 0.5 * (v.x / av.y), 0.5 + 0.5 * (v.z / av.y));
+		} else {
+			col = 0.0; row = 1.0;
+			localUV = vec2(0.5 + 0.5 * (v.x / av.y), 0.5 - 0.5 * (v.z / av.y));
+		}
+	} else {
+		if(v.z > 0.0) {
+			col = 1.0; row = 1.0;
+			localUV = vec2(0.5 + 0.5 * (v.x / av.z), 0.5 - 0.5 * (v.y / av.z));
+		} else {
+			col = 2.0; row = 1.0;
+			localUV = vec2(0.5 - 0.5 * (v.x / av.z), 0.5 - 0.5 * (v.y / av.z));
+		}
+	}
+
+	float expectedDepth = (zFar / max(zFar - zNear, 1.0)) * (1.0 - zNear / major);
+	float depthBias = 0.0008 + 0.0022 * slope;
+
+	const vec2 poisson[9] = vec2[9](
+		vec2( 0.000,  0.000),
+		vec2(-0.613,  0.627),
+		vec2( 0.753,  0.131),
+		vec2(-0.146, -0.857),
+		vec2( 0.340, -0.587),
+		vec2(-0.841, -0.251),
+		vec2( 0.185,  0.892),
+		vec2(-0.320,  0.220),
+		vec2( 0.540,  0.610)
+	);
+
+	float angle = ign(gl_FragCoord.xy) * 6.2831853;
+	float ca = cos(angle);
+	float sa = sin(angle);
+	mat2 rot = mat2(ca, -sa, sa, ca);
+
+	float pcfRadius = uLights.shadowMeta[slot].w / 512.0;
+	float vis = 0.0;
+	for(int k = 0; k < 9; k++) {
+		vec2 sampleLocal = clamp(localUV + (rot * poisson[k]) * pcfRadius, vec2(0.003), vec2(0.997));
+		vec2 atlasUV = vec2((col + sampleLocal.x) / 3.0, (float(slot) * 2.0 + row + sampleLocal.y) / 4.0);
+		float d = texture(u_shadowAtlas, atlasUV).r;
+		vis += (expectedDepth - depthBias <= d) ? 1.0 : 0.0;
+	}
+	return vis / 9.0;
 }
 
 void main() {
@@ -179,7 +273,7 @@ void main() {
 		float boost = mix(1.35, 3.6, smoothstep(0.08, 0.70, lum));
 		lin *= boost;
 	} else if(uLights.pbrParams.x > 0.5 && v_worldPos.w > 0.5 && hasTex0) {
-		// Physically-based GPU normal relief + Cook-Torrance GGX specular from active scene lights
+		// Physically-based GPU normal relief + Cook-Torrance GGX specular + dynamic PCF shadows from hero torches
 		vec3 W = v_worldPos.xyz;
 		vec3 V = normalize(uLights.cameraPosAndCount.xyz - W);
 		vec3 dpx = dFdx(W);
@@ -206,7 +300,6 @@ void main() {
 				mat3 TBN = cotangentFrame(Ng, W, v_uv0);
 				N = normalize(TBN * nTan);
 			} else {
-				// Subtle procedural micro-relief from albedo gradients for legacy textures without normal maps
 				float h = dot(albedoSrgb, vec3(0.299, 0.587, 0.114));
 				float dHx = dFdx(h);
 				float dHy = dFdy(h);
@@ -228,19 +321,23 @@ void main() {
 				roughness = clamp(orm.g, 0.08, 0.96);
 				metallic = clamp(orm.b, 0.0, 1.0);
 			} else {
-				// Natural roughness variation: darker crevices / damp stone slightly glossier
 				roughness = clamp(mix(0.56, 0.84, smoothstep(0.05, 0.55, albedoLum)), 0.12, 0.95);
 			}
 
 			vec3 F0 = mix(vec3(0.04), albedoLin, metallic);
 			float baseLum = dot(lin, vec3(0.2126, 0.7152, 0.0722));
-			// Gate PBR specular by Arx's pre-occluded illumination so lights never bleed through solid walls
 			float illumGate = smoothstep(0.008, 0.09, baseLum);
 
 			int lightCount = int(uLights.cameraPosAndCount.w + 0.5);
+			int shadowIdx0 = int(uLights.shadowMeta[0].z + 0.5);
+			int shadowIdx1 = int(uLights.shadowMeta[1].z + 0.5);
+			float shadowStr = uLights.pbrParams.w;
+
 			vec3 specAccum = vec3(0.0);
 			float reliefNum = 0.0;
 			float reliefDen = 0.0;
+			float shadowNum = 0.0;
+			float shadowDen = 0.0;
 
 			for(int i = 0; i < 16; i++) {
 				if(i >= lightCount) {
@@ -264,32 +361,50 @@ void main() {
 					continue;
 				}
 
+				float vis = 1.0;
+				if(shadowStr > 0.01 && NgdotL > 0.02) {
+					if(i == shadowIdx0) {
+						vis = sampleShadowAtlasPCF(0, W, Ng);
+					} else if(i == shadowIdx1) {
+						vis = sampleShadowAtlasPCF(1, W, Ng);
+					}
+				}
+
 				vec3 lightCol = uLights.lights[i].colorInt.rgb * uLights.lights[i].colorInt.w;
 				float lightW = att * max(dot(lightCol, vec3(0.2126, 0.7152, 0.0722)), 0.05);
+
+				// Accumulate weighted dynamic shadow visibility across lights contributing to this pixel
+				shadowNum += vis * lightW;
+				shadowDen += lightW;
 
 				// Normal-map directional relief relative to geometric triangle normal
 				float ratio = clamp(NdotL / max(NgdotL, 0.22), 0.30, 1.65);
 				reliefNum += ratio * lightW;
 				reliefDen += lightW;
 
-				// Cook-Torrance GGX specular reflection (torch glints on wet stone & forged metal)
-				if(NdotL > 0.0) {
+				// Cook-Torrance GGX specular reflection (occluded cleanly by dynamic shadows!)
+				if(NdotL > 0.0 && vis > 0.001) {
 					vec3 spec = evalGGXSpecular(N, V, L, F0, roughness);
-					specAccum += spec * lightCol * (att * NdotL);
+					specAccum += spec * lightCol * (att * NdotL * vis);
 				}
 			}
 
-			// Apply material ambient occlusion from Blender ORM map
 			lin *= matAo;
 
-			// Apply directional normal-map relief modulation
 			if(reliefDen > 1e-4) {
 				float avgRelief = reliefNum / reliefDen;
 				float reliefBlend = hasNormalMap ? 0.85 : 0.42;
 				lin *= mix(1.0, avgRelief, reliefBlend);
 			}
 
-			// Metallic surfaces darken diffuse slightly and boost specular
+			// Carve soft, physically-weighted cast shadows from iron bars, pillars, arches & characters
+			if(shadowDen > 1e-4 && shadowStr > 0.01) {
+				float avgVis = shadowNum / shadowDen;
+				// Subtle direct-light lift on lit side (+10%), deep readable shadow on occluded side
+				float shadowFactor = mix(1.0 - shadowStr, 1.08, avgVis);
+				lin *= shadowFactor;
+			}
+
 			lin *= (1.0 - metallic * 0.45);
 			float specMul = uLights.pbrParams.y * (hasOrmMap ? 1.35 : 0.75);
 			lin += specAccum * (illumGate * specMul);

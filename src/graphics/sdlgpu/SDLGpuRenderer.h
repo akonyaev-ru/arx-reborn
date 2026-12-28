@@ -220,6 +220,24 @@ private:
 	struct alignas(16) LightUniforms {
 		glm::vec4 cameraPosAndCount;
 		glm::vec4 pbrParams;
+		glm::vec4 shadowPosNear[2];
+		glm::vec4 shadowMeta[2];
+		GpuLight lights[16];
+	};
+	
+	struct alignas(16) ShadowVsUniforms {
+		glm::mat4 lightViewProj;
+		glm::mat4 invCameraViewProj;
+		glm::vec4 viewportScale;
+	};
+	
+	struct alignas(16) VolumetricUniforms {
+		glm::mat4 invViewProj;
+		glm::vec4 cameraPosAndCount;
+		glm::vec4 volParams;
+		glm::vec4 shadowPosNear[2];
+		glm::vec4 shadowMeta[2];
+		glm::vec4 screenAndBias;
 		GpuLight lights[16];
 	};
 	
@@ -283,6 +301,7 @@ private:
 	void releaseRenderTargets();
 	void ensureGpuBuffers(u32 vertexBytes, u32 indexBytes);
 	void gatherSceneLights();
+	void renderShadowAtlas(SDL_GPUCommandBuffer * cmdBuf);
 	void runPostProcess(SDL_GPUCommandBuffer * cmdBuf, u32 width, u32 height);
 	void flushFrameToOffscreen(SDL_GPUCommandBuffer * cmdBuf, u32 width, u32 height);
 	void flushPendingTextureUploads(SDL_GPUCommandBuffer * cmdBuf);
@@ -314,12 +333,22 @@ private:
 	SDL_GPUShader * m_fsBloomPrefilter;
 	SDL_GPUShader * m_fsBloomBlur;
 	SDL_GPUShader * m_fsTonemap;
+	SDL_GPUShader * m_vsShadowSMY;
+	SDL_GPUShader * m_vsShadowTL;
+	SDL_GPUShader * m_fsShadowDepth;
+	SDL_GPUShader * m_fsVolumetric;
+	SDL_GPUShader * m_fsVolBlur;
 	
 	SDL_GPUGraphicsPipeline * m_pipeGtao;
 	SDL_GPUGraphicsPipeline * m_pipeAoBlur;
 	SDL_GPUGraphicsPipeline * m_pipeBloomPrefilter;
 	SDL_GPUGraphicsPipeline * m_pipeBloomBlur;
 	SDL_GPUGraphicsPipeline * m_pipeTonemap;
+	SDL_GPUGraphicsPipeline * m_pipeShadowSMY;
+	SDL_GPUGraphicsPipeline * m_pipeShadowSMY3;
+	SDL_GPUGraphicsPipeline * m_pipeShadowTL;
+	SDL_GPUGraphicsPipeline * m_pipeVolumetric;
+	SDL_GPUGraphicsPipeline * m_pipeVolBlur;
 	
 	SDL_GPUSampler * m_postLinearSampler;
 	SDL_GPUSampler * m_postNearestSampler;
@@ -327,8 +356,11 @@ private:
 	SDL_GPUTexture * m_hdrTarget;
 	SDL_GPUTexture * m_colorTarget;
 	SDL_GPUTexture * m_depthTarget;
+	SDL_GPUTexture * m_shadowAtlas;
 	SDL_GPUTexture * m_aoTarget;
 	SDL_GPUTexture * m_aoBlurTemp;
+	SDL_GPUTexture * m_volTarget;
+	SDL_GPUTexture * m_volBlurTemp;
 	SDL_GPUTexture * m_bloomNearA;
 	SDL_GPUTexture * m_bloomNearB;
 	SDL_GPUTexture * m_bloomWideA;
@@ -370,6 +402,7 @@ private:
 	// Current logical state
 	glm::mat4x4 m_view;
 	glm::mat4x4 m_projection;
+	glm::mat4x4 m_sceneView;
 	glm::mat4x4 m_sceneProjection;
 	Rect m_viewport;
 	Rect m_scissor;

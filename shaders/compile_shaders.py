@@ -21,6 +21,11 @@ SHADERS = [
     ("arx_bloom_prefilter_frag", "arx_bloom_prefilter.frag", "fragment"),
     ("arx_bloom_blur_frag", "arx_bloom_blur.frag", "fragment"),
     ("arx_tonemap_frag", "arx_tonemap.frag", "fragment"),
+    ("arx_shadow_smy_vert", "arx_shadow_smy.vert", "vertex"),
+    ("arx_shadow_tl_vert", "arx_shadow_tl.vert", "vertex"),
+    ("arx_shadow_depth_frag", "arx_shadow_depth.frag", "fragment"),
+    ("arx_volumetric_frag", "arx_volumetric.frag", "fragment"),
+    ("arx_vol_blur_frag", "arx_vol_blur.frag", "fragment"),
 ]
 
 
@@ -69,6 +74,7 @@ def main():
                 str(spv_path),
                 "--msl",
                 "--msl-version", "20100",
+                "--msl-decoration-binding",
                 "--output", str(msl_path),
             ])
 

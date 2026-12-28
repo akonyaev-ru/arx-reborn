@@ -6,10 +6,11 @@ layout(set = 2, binding = 0) uniform sampler2D u_hdrTex;
 layout(set = 2, binding = 1) uniform sampler2D u_aoTex;
 layout(set = 2, binding = 2) uniform sampler2D u_bloomNearTex;
 layout(set = 2, binding = 3) uniform sampler2D u_bloomWideTex;
+layout(set = 2, binding = 4) uniform sampler2D u_volTex;
 
 layout(set = 3, binding = 0) uniform TonemapUniforms {
 	vec4 params;      // x = exposure, y = bloomStrength, z = aoStrength, w = gamma
-	vec4 screenSize;  // xy = targetWidth, targetHeight, z = enablePostProcess (1 or 0), w = unused
+	vec4 screenSize;  // xy = targetWidth, targetHeight, z = enablePostProcess (1 or 0), w = volStrength
 } u;
 
 layout(location = 0) out vec4 out_color;
@@ -74,6 +75,10 @@ void main() {
 	float aoFactor = mix(1.0, ao, aoMask * u.params.z);
 	hdr *= aoFactor;
 
+	// Add shadow-aware volumetric dungeon fog & torchlight god-rays in linear HDR space
+	vec3 vol = max(texture(u_volTex, v_uv).rgb, vec3(0.0));
+	hdr += vol * u.screenSize.w;
+
 	// Combine multi-scale HDR bloom (tight torch core + wide atmospheric firelight halo)
 	vec3 bloomNear = texture(u_bloomNearTex, v_uv).rgb;
 	vec3 bloomWide = texture(u_bloomWideTex, v_uv).rgb;
@@ -83,7 +88,6 @@ void main() {
 	vec3 exposed = hdr * u.params.x;
 	vec3 neutral = pbrNeutralToneMapping(exposed);
 	vec3 filmic = acesFitted(exposed * 1.28);
-	// Use more neutral in deep shadows to prevent dark dungeon crush, more ACES in mid/high tones for cinematic glow
 	float lumaExp = dot(exposed, vec3(0.2126, 0.7152, 0.0722));
 	float filmicWeight = mix(0.18, 0.42, smoothstep(0.04, 0.65, lumaExp));
 	vec3 mapped = mix(neutral, filmic, filmicWeight);

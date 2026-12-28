@@ -1,6 +1,6 @@
 # Arx Reborn — Спецификация проекта (PROJECT_SPEC.md)
 
-**Статус:** Этап 2 — Шаг 2A завершён (HDR + GTAO + Dual-Scale Bloom + Filmic), следующий — Шаг 2B (2026-12-28)
+**Статус:** Этап 2 завершён (HDR/GTAO/Bloom/Filmic + GPU PBR + 6-Face Shadow Maps + Volumetric Fog), следующий — Этап 3 (вода/лава в шейдерах и Rust CLI) (2026-12-28)
 **Основа:** форк [arx/ArxLibertatis](https://github.com/arx/ArxLibertatis) (`1.3-dev`, базовый коммит `5b95e4c5c`)
 **Лицензия:** `GPL-3.0-or-later` с сохранением 4 дополнительных условий оригинального релиза Arkane Studios / ZeniMax Media (`LICENSE`, `COPYING`).
 
@@ -41,10 +41,9 @@
 - [x] Полноэкранные катсцены без чёрных полос (3D in-engine `CinematicBorder.cpp` + cover-zoom для всех 19 `.cin` в `Cinematic.cpp`).
 - [x] Подтверждён живой рендер и интерактивный запуск на Apple M5 через **Metal** (`238–304 FPS` в Retina против `76 FPS` на OpenGL 2.1, исправлен краш `GLDebug.cpp` без OpenGL-контекста).
 
-### Этап 2 — GPU-свет, нормали и первый «вау-коридор» (в работе)
-- [x] **Шаг 2A:** Линейный HDR-буфер (`R16G16B16A16_FLOAT`), экранное затенение углов **GTAO** (half-res + двустороннее размытие по глубине), двухмасштабный **HDR Bloom** (half + quarter res с Karis-усреднением), гибридный **Filmic Tonemap (`Khronos PBR Neutral + Stephen Hill ACES Fitted`)**, дизеринг **IGN**, строгое разделение 3D-сцены и 2D HUD (`begin3DScene`/`end3DScene`), A/B флаг `--no-postprocess`. Проверено на Apple M5 Retina (`2940×1846`): `156.3 FPS` на `level2`, `33/33` `arxtest OK`.
-- [ ] **Шаг 2B:** Передача существующих нормалей (`EERIEPOLY::nrml`, `EERIE_VERTEX::norm`) + тангентов MikkTSpace в GPU-шейдеры, **Clustered Forward+ PBR-освещение**, **динамические тени от факела** и ближайших источников, объёмный туман.
-- [ ] **Шаг 2C:** Поддержка sidecar PBR-карт (`_normal`, `_orm`, `_height`, `_emissive`) поверх `PakReader` с дефолтами по флагам `POLY_*` и переодевание стартовой тюрьмы (5–10 ключевых материалов, ≥60 FPS в Retina/1440p).
+### Этап 2 — GPU-свет, динамические тени и объёмный туман (завершён)
+- [x] **Шаг 2A:** Линейный HDR-буфер (`R16G16B16A16_FLOAT`), экранное затенение углов **GTAO** (half-res + двустороннее размытие по глубине), двухмасштабный **HDR Bloom** (half + quarter res с Karis-усреднением), гибридный **Filmic Tonemap (`Khronos PBR Neutral + Stephen Hill ACES Fitted`)**, дизеринг **IGN**, строгое разделение 3D-сцены и 2D HUD (`begin3DScene`/`end3DScene`), A/B флаг `--no-postprocess`.
+- [x] **Шаг 2B:** GPU **Cook-Torrance GGX PBR-освещение** до 16 активных источников + процедурный микрорельеф + опциональная автозагрузка sidecar PBR-карт (`_normal.png`, `_orm.png`); **всенаправленные 6-гранные динамические тени (`1536×2048` 2D Shadow Atlas, 2 героя-источника, 9-tap rotated Poisson PCF)** от архитектуры и 3D-персонажей; **shadow-aware raymarched объёмный туман и свет в коридорах** (`Henyey-Greenstein` + двусторонний блюр). Проверено на Apple M5 Retina (`2940×1846`, Debug) на оригинальных текстурах: **`112.9 FPS`** (`level1`), **`105.0 FPS`** (`level2`), `33/33` `arxtest OK`.
 
 ### Этап 3 — Rust CLI пайплайн ассетов, вода/лава и HiDPI UI
 - [ ] Отдельная утилита `arx-remaster-tools` на Rust: локальный разбор `.pak` игрока, генерация базовых PBR-карт (PNG/BC7/ASTC) и валидация `mods/remaster/`.
