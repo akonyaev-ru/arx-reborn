@@ -312,11 +312,34 @@ void Cinematic::Render(PlatformDuration frameDuration) {
 	}
 	
 	arx_assert(isallfinite(m_pos));
+	m_camera.focal = 350.f;
 	m_camera.m_pos = m_pos;
 	m_camera.angle.setPitch(0);
 	m_camera.angle.setYaw(0);
 	m_camera.angle.setRoll(angz);
 	PrepareCamera(&m_camera, g_size);
+	
+	// Arx Reborn: uniformly zoom 2D .cin scenes to cover the full widescreen/Retina viewport
+	// without black letterbox/pillarbox bars or aspect-ratio stretching.
+	if(config.interface.cinematicWidescreenMode != CinematicLetterbox && tb && tb->m_size.x > 0 && tb->m_size.y > 0) {
+		float dz = std::abs(posgrille.z - m_pos.z);
+		if(dz > 1.f) {
+			float ndcHalfW = (float(tb->m_size.x) * 0.5f / dz) * g_preparedCamera.m_viewToClip[0][0];
+			float ndcHalfH = (float(tb->m_size.y) * 0.5f / dz) * (-g_preparedCamera.m_viewToClip[1][1]);
+			float zoom = 1.f;
+			if(ndcHalfW > 0.01f && ndcHalfW < 1.f) {
+				zoom = std::max(zoom, 1.f / ndcHalfW);
+			}
+			if(ndcHalfH > 0.01f && ndcHalfH < 1.f) {
+				zoom = std::max(zoom, 1.f / ndcHalfH);
+			}
+			zoom = glm::clamp(zoom, 1.f, 2.5f);
+			if(zoom > 1.001f) {
+				m_camera.focal = 350.f * zoom;
+				PrepareCamera(&m_camera, g_size);
+			}
+		}
+	}
 	
 	int alpha = int(a * 255.f);
 	
@@ -359,11 +382,30 @@ void Cinematic::Render(PlatformDuration frameDuration) {
 			case INTERP_NO:
 				arx_assert(isallfinite(m_nextPos));
 				
+				m_camera.focal = 350.f;
 				m_camera.m_pos = m_nextPos;
 				m_camera.angle.setPitch(0);
 				m_camera.angle.setYaw(0);
 				m_camera.angle.setRoll(m_nextAngz);
 				PrepareCamera(&m_camera, g_size);
+				if(config.interface.cinematicWidescreenMode != CinematicLetterbox
+				   && m_nextNumbitmap >= 0 && size_t(m_nextNumbitmap) < m_bitmaps.size()
+				   && m_bitmaps[m_nextNumbitmap]) {
+					CinematicBitmap * nextTb = m_bitmaps[m_nextNumbitmap].get();
+					float dz = std::abs(m_nextPosgrille.z - m_nextPos.z);
+					if(dz > 1.f && nextTb->m_size.x > 0 && nextTb->m_size.y > 0) {
+						float ndcHalfW = (float(nextTb->m_size.x) * 0.5f / dz) * g_preparedCamera.m_viewToClip[0][0];
+						float ndcHalfH = (float(nextTb->m_size.y) * 0.5f / dz) * (-g_preparedCamera.m_viewToClip[1][1]);
+						float zoom = 1.f;
+						if(ndcHalfW > 0.01f && ndcHalfW < 1.f) zoom = std::max(zoom, 1.f / ndcHalfW);
+						if(ndcHalfH > 0.01f && ndcHalfH < 1.f) zoom = std::max(zoom, 1.f / ndcHalfH);
+						zoom = glm::clamp(zoom, 1.f, 2.5f);
+						if(zoom > 1.001f) {
+							m_camera.focal = 350.f * zoom;
+							PrepareCamera(&m_camera, g_size);
+						}
+					}
+				}
 				break;
 			case INTERP_LINEAR:
 			case INTERP_BEZIER:
