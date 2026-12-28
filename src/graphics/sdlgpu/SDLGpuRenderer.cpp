@@ -1966,7 +1966,7 @@ void SDLGpuRenderer::runPostProcess(SDL_GPUCommandBuffer * cmdBuf, u32 width, u3
 		VolumetricUniforms volU = { };
 		volU.invViewProj = glm::inverse(m_sceneProjection * m_sceneView);
 		volU.cameraPosAndCount = m_lightUniforms.cameraPosAndCount;
-		volU.volParams = glm::vec4(3.1f, 0.00105f, 0.68f, 1150.f);
+		volU.volParams = glm::vec4(2.4f, 0.00095f, 0.34f, 1150.f);
 		volU.shadowPosNear[0] = m_lightUniforms.shadowPosNear[0];
 		volU.shadowPosNear[1] = m_lightUniforms.shadowPosNear[1];
 		volU.shadowMeta[0] = m_lightUniforms.shadowMeta[0];

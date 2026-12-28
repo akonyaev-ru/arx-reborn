@@ -156,9 +156,10 @@ void main() {
 			float d = sqrt(d2);
 			vec3 L = toL / d;
 
-			// Smooth physical falloff with soft near-core damping so invisible ambient cave lights don't form harsh floating orbs
+			// Smooth near-core fade so invisible mid-air ambient cave lights never form floating glowing orbs
+			float coreFade = smoothstep(24.0, 110.0, d);
 			float att = clamp(1.0 - d / radius, 0.0, 1.0);
-			att = (att * att) / (1.35 + d2 * 0.000018);
+			att = (att * att * coreFade) / (1.8 + d2 * 0.000018);
 
 			float vis = 1.0;
 			if(i == shadowIdx0) {
@@ -167,11 +168,11 @@ void main() {
 				vis = vis1;
 			}
 
-			// Forward-scattering Henyey-Greenstein + isotropic dungeon dust mix
+			// Restrained Henyey-Greenstein + isotropic dungeon dust mix
 			float cosTheta = dot(rayDir, L);
-			float phase = mix(1.0 / (4.0 * PI), hgPhase(cosTheta, g), 0.65);
+			float phase = mix(1.0 / (4.0 * PI), hgPhase(cosTheta, g), 0.45);
 			vec3 contrib = u.lights[i].colorInt.rgb * (u.lights[i].colorInt.w * att * phase * vis);
-			stepLight += min(contrib, vec3(0.18));
+			stepLight += min(contrib, vec3(0.10));
 		}
 
 		// Gentle cool subterranean ambient air scatter in distant corridors
