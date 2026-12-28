@@ -29,6 +29,7 @@ struct GpuLight {
 layout(set = 3, binding = 1) uniform LightUniforms {
 	vec4 cameraPosAndCount; // xyz = camera world pos, w = active light count (0..16)
 	vec4 pbrParams;         // x = enablePbr (1 or 0), y = specStrength, z = reliefStrength, w = shadowStrength
+	vec4 envTime;           // x = timeSec, y = waterStrength, z = lavaStrength, w = unused
 	vec4 shadowPosNear[2];  // xyz = shadow light world pos, w = near plane
 	vec4 shadowMeta[2];     // x = far plane, y = enabled (0/1), z = lightIndex (-1 if none), w = pcfRadiusTexels
 	GpuLight lights[16];
@@ -202,14 +203,60 @@ float sampleShadowAtlasPCF(int slot, vec3 worldPos, vec3 Ng) {
 	return vis / 9.0;
 }
 
+// Animated 4-octave isotropic world-space water ripple normal perturbation (subterranean cavern waves)
+vec3 evalWaterWaveNormal(vec3 W, vec3 Ng, float t) {
+	vec2 p = W.xz * 0.052;
+	float p1 = dot(p, vec2(1.15, 0.85)) + t * 2.0;
+	float p2 = dot(p, vec2(-1.35, 0.78)) + t * 1.65 + 1.7;
+	float p3 = dot(p, vec2(0.62, -1.95)) - t * 2.55 + 3.1;
+	float p4 = dot(p, vec2(-2.25, -1.65)) + t * 3.25 + 0.9;
+
+	float dx = cos(p1) * 1.15 * 0.36
+	         + cos(p2) * (-1.35) * 0.32
+	         + cos(p3) * 0.62 * 0.22
+	         + cos(p4) * (-2.25) * 0.14;
+	float dz = cos(p1) * 0.85 * 0.36
+	         + cos(p2) * 0.78 * 0.32
+	         + cos(p3) * (-1.95) * 0.22
+	         + cos(p4) * (-1.65) * 0.14;
+
+	float horiz = abs(Ng.y);
+	vec3 wavePerturb = (horiz > 0.5)
+		? vec3(dx * 0.12, 0.0, dz * 0.12)
+		: vec3(dx * 0.09, (sin(p1) + sin(p2) + sin(p3) * 0.6) * 0.08, dz * 0.09);
+	return normalize(Ng + wavePerturb);
+}
+
+// Procedural molten magma flow pulse for HDR lava fissures
+float evalLavaFlow(vec3 W, float t) {
+	vec2 p = W.xz * 0.018 + vec2(W.y * 0.012);
+	float f1 = sin(p.x * 2.1 + t * 0.9 + sin(p.y * 1.7 - t * 0.6));
+	float f2 = sin(p.y * 2.9 - t * 1.2 + cos(p.x * 2.3 + t * 0.7));
+	float f3 = sin((p.x + p.y) * 4.5 + t * 1.6) * 0.4;
+	return clamp(0.5 + 0.25 * (f1 + f2) + 0.15 * f3, 0.0, 1.0);
+}
+
 void main() {
 	vec4 res = v_color;
 	vec3 albedoSrgb = vec3(1.0);
 	bool hasTex0 = (u.stageColorOps.x != 0u || u.stageAlphaOps.x != 0u);
 	uint flagsMask = u.stageColorOps.w;
+	uint surfaceKind = (flagsMask >> 5u) & 7u;
 
 	if(hasTex0) {
-		vec4 t0 = texture(u_tex0, v_uv0);
+		vec2 sampleUv0 = v_uv0;
+		// Subtle shader-driven UV ripple distortion on water & lava surfaces
+		if(u.stageAlphaOps.w != 0u && v_worldPos.w > 0.5 && uLights.pbrParams.x > 0.5) {
+			float t = uLights.envTime.x;
+			if(surfaceKind == 1u) {
+				vec2 wp = v_worldPos.xz * 0.035;
+				sampleUv0 += vec2(sin(wp.x + wp.y + t * 2.4), cos(wp.x * 1.3 - wp.y + t * 1.9)) * 0.012;
+			} else if(surfaceKind == 2u) {
+				vec2 wp = v_worldPos.xz * 0.018;
+				sampleUv0 += vec2(sin(wp.y * 1.5 + t * 0.7), cos(wp.x * 1.5 - t * 0.5)) * 0.010;
+			}
+		}
+		vec4 t0 = texture(u_tex0, sampleUv0);
 		if((flagsMask & 1u) != 0u) {
 			t0 = vec4(t0.r, t0.r, t0.r, t0.r);
 		}
@@ -291,9 +338,13 @@ void main() {
 			bool hasOrmMap = (flagsMask & 16u) != 0u;
 			vec3 albedoLin = srgbToLinear(clamp(albedoSrgb, 0.0, 1.0));
 			float albedoLum = dot(albedoLin, vec3(0.2126, 0.7152, 0.0722));
+			float t = uLights.envTime.x;
 
 			vec3 N = Ng;
-			if(hasNormalMap) {
+			if(surfaceKind == 1u) {
+				// Animated subterranean water ripples
+				N = evalWaterWaveNormal(W, Ng, t);
+			} else if(hasNormalMap) {
 				vec3 nTan = texture(u_normalMap, v_uv0).xyz * 2.0 - 1.0;
 				nTan.xy *= uLights.pbrParams.z;
 				nTan = normalize(nTan);
@@ -315,18 +366,34 @@ void main() {
 			float matAo = 1.0;
 			float roughness = 0.72;
 			float metallic = 0.0;
-			if(hasOrmMap) {
+			if(surfaceKind == 1u) {
+				// Glossy subterranean water surface for crisp torch sparkles & Fresnel reflections
+				roughness = 0.075;
+				metallic = 0.0;
+			} else if(surfaceKind == 2u) {
+				// Volcanic crust vs molten fissures
+				roughness = mix(0.86, 0.25, smoothstep(0.18, 0.55, albedoLum));
+				metallic = 0.0;
+			} else if(hasOrmMap) {
 				vec3 orm = texture(u_ormMap, v_uv0).rgb;
 				matAo = mix(1.0, orm.r, 0.75);
 				roughness = clamp(orm.g, 0.08, 0.96);
 				metallic = clamp(orm.b, 0.0, 1.0);
+			} else if(surfaceKind == 3u) {
+				// Forged metal, weapons, iron doors, dwarven steel
+				roughness = clamp(mix(0.28, 0.52, smoothstep(0.05, 0.50, albedoLum)), 0.18, 0.65);
+				metallic = 0.78;
+			} else if(surfaceKind == 4u) {
+				// Wet stone & Dragon Ice caves
+				roughness = clamp(mix(0.16, 0.42, smoothstep(0.05, 0.55, albedoLum)), 0.12, 0.55);
+				metallic = 0.0;
 			} else {
 				roughness = clamp(mix(0.56, 0.84, smoothstep(0.05, 0.55, albedoLum)), 0.12, 0.95);
 			}
 
-			vec3 F0 = mix(vec3(0.04), albedoLin, metallic);
+			vec3 F0 = (surfaceKind == 1u) ? vec3(0.025) : mix(vec3(0.04), albedoLin, metallic);
 			float baseLum = dot(lin, vec3(0.2126, 0.7152, 0.0722));
-			float illumGate = smoothstep(0.008, 0.09, baseLum);
+			float illumGate = (surfaceKind == 1u) ? smoothstep(0.002, 0.04, baseLum) : smoothstep(0.008, 0.09, baseLum);
 
 			int lightCount = int(uLights.cameraPosAndCount.w + 0.5);
 			int shadowIdx0 = int(uLights.shadowMeta[0].z + 0.5);
@@ -406,8 +473,28 @@ void main() {
 			}
 
 			lin *= (1.0 - metallic * 0.45);
-			float specMul = uLights.pbrParams.y * (hasOrmMap ? 1.35 : 0.75);
+			float specMul = uLights.pbrParams.y * ((surfaceKind == 1u) ? 2.2 : (hasOrmMap ? 1.35 : 0.75));
 			lin += specAccum * (illumGate * specMul);
+
+			// Surface-specific shader finishing: Water Fresnel reflection + caustics / Lava HDR magma glow
+			if(surfaceKind == 1u && uLights.envTime.y > 0.5) {
+				float NdotV = clamp(dot(N, V), 0.0, 1.0);
+				float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 4.2);
+				// Rich subterranean water tint (deep emerald-teal at steep angle, misty cave reflection at grazing angle)
+				vec3 deepWaterTint = vec3(0.55, 0.85, 0.92);
+				vec3 envReflect = mix(vec3(0.04, 0.075, 0.095), vec3(0.16, 0.13, 0.10), clamp(N.x * 0.5 + 0.5, 0.0, 1.0));
+				// Subtle shimmering ripple caustic highlight on wave crests
+				float crest = pow(clamp(1.0 - abs(dot(N, Ng)) * 0.992, 0.0, 1.0) * 18.0, 1.8);
+				lin = lin * mix(deepWaterTint, vec3(1.0), 0.55) + envReflect * (fresnel * 0.78) + vec3(0.035, 0.065, 0.080) * (crest * illumGate);
+			} else if(surfaceKind == 2u && uLights.envTime.z > 0.5) {
+				// Molten HDR magma: dark cooled basalt crust vs incandescent orange-gold-white flowing cracks (triggers Bloom!)
+				float flow = evalLavaFlow(W, t);
+				float heat = clamp(albedoLum * 1.45 + (albedoSrgb.r - albedoSrgb.b) * 0.45, 0.0, 1.0);
+				float moltenMask = smoothstep(0.22, 0.72, heat * (0.78 + 0.44 * flow));
+				vec3 crustCol = lin * 0.48;
+				vec3 magmaCore = mix(vec3(1.6, 0.32, 0.03), vec3(4.2, 1.65, 0.35), smoothstep(0.45, 0.95, moltenMask * (0.85 + 0.30 * flow)));
+				lin = mix(crustCol, max(lin, magmaCore), moltenMask);
+			}
 		}
 	}
 

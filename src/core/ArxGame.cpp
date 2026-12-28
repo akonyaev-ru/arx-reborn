@@ -136,6 +136,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "math/Vector.h"
 
 #include "physics/Attractors.h"
+#include "graphics/Raycast.h"
 
 #include "io/fs/FilePath.h"
 #include "io/fs/Filesystem.h"
@@ -1452,14 +1453,16 @@ void ArxGame::handlePlayerDeath() {
 	if(player.lifePool.current <= 0) {
 		
 		player.DeadTime += g_gameTime.lastFrameDuration();
-		float mdist = glm::abs(player.physics.cyl.height) - 60;
+		float mdist = std::max(70.f, glm::abs(player.physics.cyl.height) - 60.f);
 		
 		float startDistance = 40.f;
 
 		GameDuration startTime = 2s;
 		GameDuration endTime = 7s;
 
-		float DeadCameraDistance = startDistance + (mdist - startDistance) * ((player.DeadTime - startTime) / (endTime - startTime));
+		// Clamp progress to [0, 1] so the death camera rises smoothly without flying out of the level
+		float t = glm::clamp((player.DeadTime - startTime) / (endTime - startTime), 0.f, 1.f);
+		float DeadCameraDistance = startDistance + (mdist - startDistance) * t;
 		
 		VertexId id  = entities.player()->obj->fastaccess.view_attach;
 		Vec3f targetpos = id ? entities.player()->obj->vertexWorldPositions[id].v : player.pos;
@@ -1467,7 +1470,16 @@ void ArxGame::handlePlayerDeath() {
 		VertexId id2 = getNamedVertex(entities.player()->obj, "chest2leggings");
 		Vec3f chest = id2 ? entities.player()->obj->vertexWorldPositions[id2].v : targetpos;
 		
-		g_playerCamera.m_pos = chest - Vec3f(0.f, DeadCameraDistance, 0.f);
+		// Keep camera safely above the floor and below any ceiling polygon (prevents clipping into void)
+		Vec3f safeOrigin = chest - Vec3f(0.f, 12.f, 0.f);
+		Vec3f desiredPos = chest - Vec3f(0.f, DeadCameraDistance, 0.f);
+		RaycastResult hit = raycastScene(safeOrigin, desiredPos, POLY_TRANS | POLY_WATER | POLY_NOCOL);
+		if(hit) {
+			float ceilingY = hit.pos.y + 18.f;
+			desiredPos.y = std::max(desiredPos.y, ceilingY);
+		}
+		
+		g_playerCamera.m_pos = desiredPos;
 		
 		g_playerCamera.lookAt(targetpos);
 		

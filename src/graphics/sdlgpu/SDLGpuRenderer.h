@@ -42,6 +42,14 @@ class SDLGpuTexture final : public Texture, public boost::intrusive::list_base_h
 	
 public:
 	
+	enum SurfaceKind : u8 {
+		SurfaceStandard = 0,
+		SurfaceWater = 1,
+		SurfaceLava = 2,
+		SurfaceMetal = 3,
+		SurfaceWetOrIce = 4,
+	};
+	
 	explicit SDLGpuTexture(SDLGpuRenderer * renderer);
 	~SDLGpuTexture() override;
 	
@@ -54,6 +62,7 @@ public:
 	SDL_GPUTexture * getOrmHandle() const { return m_ormHandle; }
 	bool hasNormalMap() const { return m_normalHandle != nullptr; }
 	bool hasOrmMap() const { return m_ormHandle != nullptr; }
+	SurfaceKind getSurfaceKind() const { return m_surfaceKind; }
 	u32 getMipLevels() const { return m_mipLevels; }
 	u32 getNormalMipLevels() const { return m_normalMipLevels; }
 	u32 getOrmMipLevels() const { return m_ormMipLevels; }
@@ -76,11 +85,13 @@ public:
 private:
 	
 	void loadPbrSidecarMaps();
+	void classifySurfaceKind();
 	
 	SDLGpuRenderer * m_renderer;
 	SDL_GPUTexture * m_handle;
 	SDL_GPUTexture * m_normalHandle;
 	SDL_GPUTexture * m_ormHandle;
+	SurfaceKind m_surfaceKind;
 	u32 m_mipLevels;
 	u32 m_normalMipLevels;
 	u32 m_ormMipLevels;
@@ -220,6 +231,7 @@ private:
 	struct alignas(16) LightUniforms {
 		glm::vec4 cameraPosAndCount;
 		glm::vec4 pbrParams;
+		glm::vec4 envTime;
 		glm::vec4 shadowPosNear[2];
 		glm::vec4 shadowMeta[2];
 		GpuLight lights[16];

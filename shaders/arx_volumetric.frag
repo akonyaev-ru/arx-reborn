@@ -156,9 +156,9 @@ void main() {
 			float d = sqrt(d2);
 			vec3 L = toL / d;
 
-			// Smooth physical falloff with soft core so torch halos look silky, never harsh circles
+			// Smooth physical falloff with soft near-core damping so invisible ambient cave lights don't form harsh floating orbs
 			float att = clamp(1.0 - d / radius, 0.0, 1.0);
-			att = (att * att) / (1.0 + d2 * 0.000018);
+			att = (att * att) / (1.35 + d2 * 0.000018);
 
 			float vis = 1.0;
 			if(i == shadowIdx0) {
@@ -169,8 +169,9 @@ void main() {
 
 			// Forward-scattering Henyey-Greenstein + isotropic dungeon dust mix
 			float cosTheta = dot(rayDir, L);
-			float phase = mix(1.0 / (4.0 * PI), hgPhase(cosTheta, g), 0.72);
-			stepLight += u.lights[i].colorInt.rgb * (u.lights[i].colorInt.w * att * phase * vis);
+			float phase = mix(1.0 / (4.0 * PI), hgPhase(cosTheta, g), 0.65);
+			vec3 contrib = u.lights[i].colorInt.rgb * (u.lights[i].colorInt.w * att * phase * vis);
+			stepLight += min(contrib, vec3(0.18));
 		}
 
 		// Gentle cool subterranean ambient air scatter in distant corridors

@@ -252,6 +252,7 @@ SDLGpuTexture::SDLGpuTexture(SDLGpuRenderer * renderer)
 	, m_handle(nullptr)
 	, m_normalHandle(nullptr)
 	, m_ormHandle(nullptr)
+	, m_surfaceKind(SurfaceStandard)
 	, m_mipLevels(1)
 	, m_normalMipLevels(1)
 	, m_ormMipLevels(1)
@@ -297,6 +298,33 @@ bool SDLGpuTexture::create() {
 	}
 	
 	return true;
+}
+
+void SDLGpuTexture::classifySurfaceKind() {
+	m_surfaceKind = SurfaceStandard;
+	if(m_filename.empty() || !hasMipmaps()) {
+		return;
+	}
+	std::string name = m_filename.string();
+	std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) {
+		return char(std::tolower(c));
+	});
+	auto has = [&](const char * needle) {
+		return name.find(needle) != std::string::npos;
+	};
+	if(has("interface/") || has("icon") || has("item_bottle") || has("spider")) {
+		return;
+	}
+	if((has("(water)") || has("[water]") || has("_water") || has("cavewater") || has("gobwater"))
+	   && !has("drop") && !has("mud")) {
+		m_surfaceKind = SurfaceWater;
+	} else if((has("[lava]") || has("(lava)") || has("lava")) && !has("stained_glass")) {
+		m_surfaceKind = SurfaceLava;
+	} else if(has("[metal]") || has("[iron]") || has("[weapon]") || has("_metal")) {
+		m_surfaceKind = SurfaceMetal;
+	} else if(has("[ice]") || has("wet stone") || has("wet_stone")) {
+		m_surfaceKind = SurfaceWetOrIce;
+	}
 }
 
 void SDLGpuTexture::loadPbrSidecarMaps() {
@@ -371,6 +399,7 @@ void SDLGpuTexture::upload() {
 		return;
 	}
 	convertImageToRgba8(m_image, m_stagingRgba);
+	classifySurfaceKind();
 	loadPbrSidecarMaps();
 	if(!m_pendingUpload) {
 		m_pendingUpload = true;
@@ -1407,6 +1436,8 @@ void SDLGpuRenderer::recordDraw(VertexLayout layout, Primitive primitive, const 
 					if(tex->hasOrmMap()) {
 						intensityMask |= 16u;
 					}
+					// Pack SurfaceKind (0..7) into bits 5..7 of stageColorOps.w
+					intensityMask |= (u32(tex->getSurfaceKind()) & 7u) << 5u;
 				}
 			} else {
 				// No texture bound on this stage — disable it (matches GLTextureStage behavior)
@@ -1664,6 +1695,8 @@ void SDLGpuRenderer::gatherSceneLights() {
 	m_lightUniforms.cameraPosAndCount = glm::vec4(camPos.x, camPos.y, camPos.z, 0.f);
 	m_lightUniforms.pbrParams = glm::vec4(m_postProcessEnabled ? 1.f : 0.f, 1.15f, 1.35f,
 	                                      (m_postProcessEnabled && m_depthSampleable) ? 0.62f : 0.f);
+	float timeSec = float(SDL_GetTicks()) * 0.001f;
+	m_lightUniforms.envTime = glm::vec4(timeSec, 1.f, 1.f, 0.f);
 	for(int s = 0; s < 2; s++) {
 		m_lightUniforms.shadowPosNear[s] = glm::vec4(0.f, 0.f, 0.f, 20.f);
 		m_lightUniforms.shadowMeta[s] = glm::vec4(600.f, 0.f, -1.f, 2.2f);
