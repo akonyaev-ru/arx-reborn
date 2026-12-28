@@ -384,6 +384,7 @@ public:
 	//! Hooks bracketing the 3D world render pass before 2D HUD/UI compositing (used by HDR/post-process backends)
 	virtual void begin3DScene() { }
 	virtual void end3DScene() { }
+	[[nodiscard]] virtual bool usesGpuDynamicLighting() const { return false; }
 	
 	void setRenderState(RenderState state) noexcept { m_state = state; }
 	[[nodiscard]] RenderState getRenderState() const noexcept { return m_state; }

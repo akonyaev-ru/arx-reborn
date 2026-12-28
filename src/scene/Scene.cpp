@@ -1060,6 +1060,7 @@ static void RenderWater() {
 		for(int j = 0; j < iNbVertex; ++j) {
 			
 			pVertex->p = ep->v[j].p;
+			pVertex->norm = ep->nrml[j];
 			pVertex->color = Color::gray(0.314f).toRGBA();
 			
 			for(int i = 0; i < FTVU_STEP_COUNT; ++i) {
@@ -1167,6 +1168,7 @@ static void RenderLava() {
 		
 		for(int j = 0; j < iNbVertex; ++j) {
 			pVertex->p = ep->v[j].p;
+			pVertex->norm = ep->nrml[j];
 			pVertex->color = Color::gray(0.4f).toRGBA();
 			for(int i = 0; i < FTVU_STEP_COUNT; ++i) {
 				Vec2f uv = CalculateLavaDisplacement(ep, g_gameTime.now(), j, i);
@@ -1297,12 +1299,23 @@ static void ARX_PORTALS_Frustrum_RenderRoomTCullSoft(RoomHandle roomIndex, const
 					vertices[ep->uslInd[3]].color = Color::white.toRGBA();
 				}
 			} else  if(!(ep->type & POLY_TRANS)) {
+				// Always update ep->color on CPU so GetColorz() stealth mechanics remain 100% identical
 				ApplyTileLights(ep, epd.tile);
-				vertices[ep->uslInd[0]].color = ep->color[0];
-				vertices[ep->uslInd[1]].color = ep->color[1];
-				vertices[ep->uslInd[2]].color = ep->color[2];
-				if(to & 4) {
-					vertices[ep->uslInd[3]].color = ep->color[3];
+				if(GRenderer->usesGpuDynamicLighting()) {
+					// Send pure static .llf light to GPU; dynamic lights are evaluated per-pixel in linear HDR
+					vertices[ep->uslInd[0]].color = ep->v[0].color;
+					vertices[ep->uslInd[1]].color = ep->v[1].color;
+					vertices[ep->uslInd[2]].color = ep->v[2].color;
+					if(to & 4) {
+						vertices[ep->uslInd[3]].color = ep->v[3].color;
+					}
+				} else {
+					vertices[ep->uslInd[0]].color = ep->color[0];
+					vertices[ep->uslInd[1]].color = ep->color[1];
+					vertices[ep->uslInd[2]].color = ep->color[2];
+					if(to & 4) {
+						vertices[ep->uslInd[3]].color = ep->color[3];
+					}
 				}
 			}
 			

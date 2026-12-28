@@ -5,6 +5,7 @@ layout(location = 1) in vec4 in_color;
 layout(location = 2) in vec2 in_uv0;
 layout(location = 3) in vec2 in_uv1;
 layout(location = 4) in vec2 in_uv2;
+layout(location = 5) in vec3 in_norm;
 
 layout(set = 1, binding = 0) uniform VsUniforms {
 	mat4 viewProj;
@@ -19,6 +20,7 @@ layout(location = 2) out vec2 v_uv1;
 layout(location = 3) out vec2 v_uv2;
 layout(location = 4) out float v_fogDepth;
 layout(location = 5) out vec4 v_worldPos;
+layout(location = 6) out vec3 v_normal;
 
 void main() {
 	vec4 worldPos = vec4(in_pos, 1.0);
@@ -31,4 +33,5 @@ void main() {
 	v_uv2 = in_uv2;
 	v_fogDepth = abs(viewPos.z);
 	v_worldPos = worldPos;
+	v_normal = in_norm;
 }

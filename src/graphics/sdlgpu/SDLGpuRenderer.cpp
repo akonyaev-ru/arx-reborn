@@ -97,6 +97,11 @@ u32 computeMipLevels(u32 width, u32 height) {
 	return levels;
 }
 
+float srgbChannelToLinear(float c) {
+	float v = std::max(0.f, c);
+	return (v <= 0.04045f) ? (v / 12.92f) : std::pow((v + 0.055f) / 1.055f, 2.4f);
+}
+
 void convertImageToRgba8(const Image & src, std::vector<u8> & dst) {
 	const size_t w = src.getWidth();
 	const size_t h = src.getHeight();
@@ -258,6 +263,7 @@ SDLGpuTexture::SDLGpuTexture(SDLGpuRenderer * renderer)
 	, m_ormMipLevels(1)
 	, m_normalSize(0)
 	, m_ormSize(0)
+	, m_isHardwareSrgb(false)
 	, m_pendingUpload(false)
 { }
 
@@ -277,10 +283,13 @@ bool SDLGpuTexture::create() {
 	u32 w = u32(m_storedSize.x);
 	u32 h = u32(m_storedSize.y);
 	m_mipLevels = hasMipmaps() ? computeMipLevels(w, h) : 1u;
+	m_isHardwareSrgb = hasMipmaps() && !isIntensity() && m_renderer->supportsSrgbAlbedo();
 	
 	SDL_GPUTextureCreateInfo info = { };
 	info.type = SDL_GPU_TEXTURETYPE_2D;
-	info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+	info.format = m_isHardwareSrgb
+	              ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB
+	              : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 	info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
 	if(m_mipLevels > 1) {
 		info.usage |= SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
@@ -460,6 +469,7 @@ SDLGpuRenderer::SDLGpuRenderer(SDL_Window * window)
 	, m_hdrFormat(SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT)
 	, m_depthFormat(SDL_GPU_TEXTUREFORMAT_D32_FLOAT)
 	, m_depthSampleable(false)
+	, m_srgbAlbedoSupported(false)
 	, m_postProcessEnabled(true)
 	, m_vsTL(nullptr)
 	, m_vsSMY(nullptr)
@@ -510,6 +520,8 @@ SDLGpuRenderer::SDLGpuRenderer(SDL_Window * window)
 	, m_dummyFlatNormalTex(nullptr)
 	, m_dummyDefaultOrmTex(nullptr)
 	, m_lightUniforms{}
+	, m_prevShadowPositions{ Vec3f(0.f), Vec3f(0.f), Vec3f(0.f), Vec3f(0.f) }
+	, m_prevShadowCount(0)
 	, m_vertexGpuBuf(nullptr)
 	, m_vertexTransferBuf(nullptr)
 	, m_vertexBufCapacity(0)
@@ -529,7 +541,9 @@ SDLGpuRenderer::SDLGpuRenderer(SDL_Window * window)
 	, m_maxAnisotropy(1.f)
 	, m_maxSupportedAnisotropy(16.f)
 	, m_gamma(1.f)
+	, m_sceneCameraPos(0.f)
 	, m_in3DScene(false)
+	, m_sceneHadFog(false)
 	, m_hasRenderedOffscreen(false)
 { }
 
@@ -658,8 +672,15 @@ bool SDLGpuRenderer::createDevice(SDL_Window * window, bool debugMode) {
 	bool hdrSupported = SDL_GPUTextureSupportsFormat(m_device, m_hdrFormat, SDL_GPU_TEXTURETYPE_2D, hdrUsage);
 	m_postProcessEnabled = hdrSupported && !g_disablePostProcess;
 	
+	const SDL_GPUTextureUsageFlags srgbMipUsage =
+		SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+	m_srgbAlbedoSupported = SDL_GPUTextureSupportsFormat(m_device,
+	                                                     SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB,
+	                                                     SDL_GPU_TEXTURETYPE_2D, srgbMipUsage);
+	
 	LogInfo << "Using SDL_GPU backend: " << driver
 	        << " (HDR/ACES/Bloom:" << (m_postProcessEnabled ? "on" : "off")
+	        << ", sRGB-Mip:" << (m_srgbAlbedoSupported ? "on" : "off")
 	        << ", GTAO:" << ((m_postProcessEnabled && m_depthSampleable) ? "on" : "off") << ")";
 	CrashHandler::setVariable("GPU backend", std::string("SDL_GPU (") + driver + ")");
 	credits::setLibraryCredits("graphics", std::string("SDL_GPU (") + driver + ")");
@@ -746,7 +767,7 @@ void SDLGpuRenderer::createShaders() {
 	                          SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
 	m_fsShadowDepth = loadShader(arx_shadow_depth_frag_spirv, sizeof(arx_shadow_depth_frag_spirv),
 	                             arx_shadow_depth_frag_msl, sizeof(arx_shadow_depth_frag_msl) - 1,
-	                             SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0);
+	                             SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
 	m_fsVolumetric = loadShader(arx_volumetric_frag_spirv, sizeof(arx_volumetric_frag_spirv),
 	                            arx_volumetric_frag_msl, sizeof(arx_volumetric_frag_msl) - 1,
 	                            SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
@@ -793,7 +814,8 @@ void SDLGpuRenderer::createPostProcessPipelines() {
 	m_pipeVolumetric = makePostPipe(m_fsVolumetric, m_hdrFormat);
 	m_pipeVolBlur = makePostPipe(m_fsVolBlur, m_hdrFormat);
 	
-	auto makeShadowPipe = [&](SDL_GPUShader * vs, Uint32 pitch, SDL_GPUVertexElementFormat fmt, Uint32 offset) -> SDL_GPUGraphicsPipeline * {
+	auto makeShadowPipe = [&](SDL_GPUShader * vs, Uint32 pitch, SDL_GPUVertexElementFormat posFmt,
+	                          Uint32 posOffset, Uint32 uvOffset) -> SDL_GPUGraphicsPipeline * {
 		if(!vs || !m_fsShadowDepth) {
 			return nullptr;
 		}
@@ -803,15 +825,18 @@ void SDLGpuRenderer::createPostProcessPipelines() {
 		vbDesc.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
 		vbDesc.instance_step_rate = 0;
 		
-		SDL_GPUVertexAttribute attr = { 0, 0, fmt, offset };
+		SDL_GPUVertexAttribute attrs[2] = {
+			{ 0, 0, posFmt, posOffset },
+			{ 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, uvOffset }
+		};
 		
 		SDL_GPUGraphicsPipelineCreateInfo info = { };
 		info.vertex_shader = vs;
 		info.fragment_shader = m_fsShadowDepth;
 		info.vertex_input_state.vertex_buffer_descriptions = &vbDesc;
 		info.vertex_input_state.num_vertex_buffers = 1;
-		info.vertex_input_state.vertex_attributes = &attr;
-		info.vertex_input_state.num_vertex_attributes = 1;
+		info.vertex_input_state.vertex_attributes = attrs;
+		info.vertex_input_state.num_vertex_attributes = 2;
 		info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
 		info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
 		info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
@@ -838,11 +863,14 @@ void SDLGpuRenderer::createPostProcessPipelines() {
 	};
 	
 	m_pipeShadowSMY = makeShadowPipe(m_vsShadowSMY, Uint32(sizeof(SMY_VERTEX)),
-	                                 SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, Uint32(offsetof(SMY_VERTEX, p)));
+	                                 SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,
+	                                 Uint32(offsetof(SMY_VERTEX, p)), Uint32(offsetof(SMY_VERTEX, uv)));
 	m_pipeShadowSMY3 = makeShadowPipe(m_vsShadowSMY, Uint32(sizeof(SMY_VERTEX3)),
-	                                  SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, Uint32(offsetof(SMY_VERTEX3, p)));
+	                                  SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,
+	                                  Uint32(offsetof(SMY_VERTEX3, p)), Uint32(offsetof(SMY_VERTEX3, uv)));
 	m_pipeShadowTL = makeShadowPipe(m_vsShadowTL, Uint32(sizeof(TexturedVertex)),
-	                                SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, Uint32(offsetof(TexturedVertex, p)));
+	                                SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,
+	                                Uint32(offsetof(TexturedVertex, p)), Uint32(offsetof(TexturedVertex, uv)));
 	
 	SDL_GPUSamplerCreateInfo linInfo = { };
 	linInfo.min_filter = SDL_GPU_FILTER_LINEAR;
@@ -999,8 +1027,8 @@ void SDLGpuRenderer::ensureRenderTargets(u32 width, u32 height) {
 		m_bloomWideA = makeTex(m_quarterWidth, m_quarterHeight, m_hdrFormat, colorUsage);
 		m_bloomWideB = makeTex(m_quarterWidth, m_quarterHeight, m_hdrFormat, colorUsage);
 		if(m_depthSampleable) {
-			// 3x4 tiles of 512x512 = 2 omnidirectional shadow-casting point lights (6 faces each)
-			m_shadowAtlas = makeTex(1536u, 2048u, m_depthFormat, depthUsage);
+			// 6x4 tiles of 512x512 = 4 omnidirectional shadow-casting point lights (6 faces each)
+			m_shadowAtlas = makeTex(3072u, 2048u, m_depthFormat, depthUsage);
 		}
 	}
 	
@@ -1197,9 +1225,9 @@ void SDLGpuRenderer::Clear(BufferFlags bufferFlags, Color clearColor, float clea
 	if(cmd.inHdr) {
 		// Linearize clear color to match linear HDR scene rendering
 		cmd.color = SDL_FColor{
-			std::pow(std::max(0.f, cf.r), 2.2f),
-			std::pow(std::max(0.f, cf.g), 2.2f),
-			std::pow(std::max(0.f, cf.b), 2.2f),
+			srgbChannelToLinear(cf.r),
+			srgbChannelToLinear(cf.g),
+			srgbChannelToLinear(cf.b),
 			cf.a
 		};
 	} else {
@@ -1221,6 +1249,7 @@ void SDLGpuRenderer::end3DScene() {
 	if(m_in3DScene) {
 		m_sceneView = m_view;
 		m_sceneProjection = m_projection;
+		m_sceneCameraPos = g_camera ? g_camera->m_pos : Vec3f(glm::inverse(m_view)[3]);
 		m_commands.push_back({ FrameCommand::CmdEnd3DScene, 0u });
 		m_in3DScene = false;
 	}
@@ -1273,13 +1302,23 @@ void SDLGpuRenderer::drawIndexed(Primitive primitive, const TexturedVertex * ver
 	recordDraw(LayoutTL, primitive, vertices, sizeof(TexturedVertex), nvertices, indices, nindices);
 }
 
-u32 SDLGpuRenderer::makeSamplerKey(const SDLGpuTextureStage * stage, const SDLGpuTexture * tex) const {
-	u32 wrap = u32(stage->getWrapMode()) & 0x3u;
-	u32 minF = u32(stage->getMinFilter()) & 0x1u;
-	u32 magF = u32(stage->getMagFilter()) & 0x1u;
-	u32 hasMip = (tex && tex->getMipLevels() > 1) ? 1u : 0u;
+float SDLGpuRenderer::clampStageLodBias(float rawBias) const {
+	if(m_maxAnisotropy >= 4.f) {
+		return glm::clamp(rawBias, -0.35f, 0.5f);
+	}
+	return rawBias;
+}
+
+u32 SDLGpuRenderer::makeSamplerKey(TextureStage::WrapMode wrapMode,
+                                   TextureStage::FilterMode minFilter,
+                                   TextureStage::FilterMode magFilter,
+                                   bool hasMipmaps, float lodBias) const {
+	u32 wrap = u32(wrapMode) & 0x3u;
+	u32 minF = u32(minFilter) & 0x1u;
+	u32 magF = u32(magFilter) & 0x1u;
+	u32 hasMip = hasMipmaps ? 1u : 0u;
 	u32 aniso = u32(glm::clamp(int(std::lround(m_maxAnisotropy)), 1, 16)) & 0x1Fu;
-	s32 biasQ = glm::clamp(int(std::lround(stage->getMipMapLODBias() * 4.f)), -32, 31) + 32;
+	s32 biasQ = glm::clamp(int(std::lround(lodBias * 4.f)), -32, 31) + 32;
 	return wrap | (minF << 2) | (magF << 3) | (hasMip << 4) | (aniso << 5) | (u32(biasQ & 0x3F) << 10);
 }
 
@@ -1393,6 +1432,9 @@ void SDLGpuRenderer::recordDraw(VertexLayout layout, Primitive primitive, const 
 	
 	// Capture fragment uniforms & resolve alpha cutout / blend overrides matching OpenGLRenderer
 	Color4f fogCf(m_fogColor);
+	if(cmd.inHdr && m_state.getFog()) {
+		m_sceneHadFog = true;
+	}
 	cmd.fsUniforms.fogColor = glm::vec4(fogCf.r, fogCf.g, fogCf.b, m_state.getFog() ? 1.f : 0.f);
 	
 	float alphaThreshold = -1.f;
@@ -1416,6 +1458,7 @@ void SDLGpuRenderer::recordDraw(VertexLayout layout, Primitive primitive, const 
 	u32 colorOps[3] = { 0, 0, 0 };
 	u32 alphaOps[3] = { 0, 0, 0 };
 	
+	cmd.pbrSamplerKey = 0;
 	for(size_t i = 0; i < 3; i++) {
 		cmd.textures[i] = nullptr;
 		cmd.samplerKeys[i] = 0;
@@ -1428,6 +1471,9 @@ void SDLGpuRenderer::recordDraw(VertexLayout layout, Primitive primitive, const 
 				cmd.textures[i] = tex;
 				if(tex->isIntensity()) {
 					intensityMask |= (1u << i);
+				}
+				if(tex->isHardwareSrgb()) {
+					intensityMask |= (256u << i);
 				}
 				if(i == 0) {
 					if(tex->hasNormalMap()) {
@@ -1444,10 +1490,21 @@ void SDLGpuRenderer::recordDraw(VertexLayout layout, Primitive primitive, const 
 				colorOps[i] = 0;
 				alphaOps[i] = 0;
 			}
-			cmd.samplerKeys[i] = makeSamplerKey(stage, tex);
+			bool hasMip = tex && (tex->getMipLevels() > 1);
+			float effBias = clampStageLodBias(stage->getMipMapLODBias());
+			cmd.samplerKeys[i] = makeSamplerKey(stage->getWrapMode(), stage->getMinFilter(),
+			                                    stage->getMagFilter(), hasMip, effBias);
 			getOrCreateSampler(cmd.samplerKeys[i], stage->getWrapMode(),
 			                   stage->getMinFilter(), stage->getMagFilter(),
-			                   tex && tex->getMipLevels() > 1, stage->getMipMapLODBias());
+			                   hasMip, effBias);
+			if(i == 0) {
+				bool pbrHasMip = tex && ((tex->getNormalMipLevels() > 1) || (tex->getOrmMipLevels() > 1));
+				cmd.pbrSamplerKey = makeSamplerKey(stage->getWrapMode(), TextureStage::FilterLinear,
+				                                   TextureStage::FilterLinear, pbrHasMip, 0.f);
+				getOrCreateSampler(cmd.pbrSamplerKey, stage->getWrapMode(),
+				                   TextureStage::FilterLinear, TextureStage::FilterLinear,
+				                   pbrHasMip, 0.f);
+			}
 		}
 	}
 	
@@ -1494,7 +1551,7 @@ SDL_GPUGraphicsPipeline * SDLGpuRenderer::getOrCreatePipeline(VertexLayout layou
 	vbDesc.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
 	vbDesc.instance_step_rate = 0;
 	
-	SDL_GPUVertexAttribute attrs[5] = { };
+	SDL_GPUVertexAttribute attrs[6] = { };
 	Uint32 numAttrs = 0;
 	SDL_GPUShader * vs = nullptr;
 	
@@ -1505,7 +1562,8 @@ SDL_GPUGraphicsPipeline * SDLGpuRenderer::getOrCreatePipeline(VertexLayout layou
 			attrs[0] = { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, Uint32(offsetof(TexturedVertex, p)) };
 			attrs[1] = { 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, Uint32(offsetof(TexturedVertex, color)) };
 			attrs[2] = { 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, Uint32(offsetof(TexturedVertex, uv)) };
-			numAttrs = 3;
+			attrs[3] = { 3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, Uint32(offsetof(TexturedVertex, norm)) };
+			numAttrs = 4;
 			break;
 		case LayoutSMY:
 			vs = m_vsSMY;
@@ -1513,7 +1571,8 @@ SDL_GPUGraphicsPipeline * SDLGpuRenderer::getOrCreatePipeline(VertexLayout layou
 			attrs[0] = { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, Uint32(offsetof(SMY_VERTEX, p)) };
 			attrs[1] = { 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, Uint32(offsetof(SMY_VERTEX, color)) };
 			attrs[2] = { 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, Uint32(offsetof(SMY_VERTEX, uv)) };
-			numAttrs = 3;
+			attrs[3] = { 3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, Uint32(offsetof(SMY_VERTEX, norm)) };
+			numAttrs = 4;
 			break;
 		case LayoutSMY3:
 			vs = m_vsSMY3;
@@ -1523,7 +1582,8 @@ SDL_GPUGraphicsPipeline * SDLGpuRenderer::getOrCreatePipeline(VertexLayout layou
 			attrs[2] = { 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, Uint32(offsetof(SMY_VERTEX3, uv)) };
 			attrs[3] = { 3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, Uint32(offsetof(SMY_VERTEX3, uv) + sizeof(Vec2f)) };
 			attrs[4] = { 4, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, Uint32(offsetof(SMY_VERTEX3, uv) + 2 * sizeof(Vec2f)) };
-			numAttrs = 5;
+			attrs[5] = { 5, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, Uint32(offsetof(SMY_VERTEX3, norm)) };
+			numAttrs = 6;
 			break;
 	}
 	
@@ -1691,15 +1751,18 @@ void SDLGpuRenderer::flushPendingTextureUploads(SDL_GPUCommandBuffer * cmdBuf) {
 
 void SDLGpuRenderer::gatherSceneLights() {
 	m_lightUniforms = { };
-	Vec3f camPos = g_camera ? g_camera->m_pos : Vec3f(0.f);
+	Vec3f camPos = m_sceneCameraPos;
+	if(camPos == Vec3f(0.f) && g_camera) {
+		camPos = g_camera->m_pos;
+	}
 	m_lightUniforms.cameraPosAndCount = glm::vec4(camPos.x, camPos.y, camPos.z, 0.f);
-	m_lightUniforms.pbrParams = glm::vec4(m_postProcessEnabled ? 1.f : 0.f, 1.15f, 1.35f,
-	                                      (m_postProcessEnabled && m_depthSampleable) ? 0.62f : 0.f);
+	m_lightUniforms.pbrParams = glm::vec4(m_postProcessEnabled ? 1.f : 0.f, 0.92f, 1.10f,
+	                                      (m_postProcessEnabled && m_depthSampleable) ? 0.86f : 0.f);
 	float timeSec = float(SDL_GetTicks()) * 0.001f;
-	m_lightUniforms.envTime = glm::vec4(timeSec, 1.f, 1.f, 0.f);
-	for(int s = 0; s < 2; s++) {
-		m_lightUniforms.shadowPosNear[s] = glm::vec4(0.f, 0.f, 0.f, 20.f);
-		m_lightUniforms.shadowMeta[s] = glm::vec4(600.f, 0.f, -1.f, 2.2f);
+	m_lightUniforms.envTime = glm::vec4(timeSec, 1.f, 1.f, 2.0f);
+	for(int s = 0; s < 4; s++) {
+		m_lightUniforms.shadowPosNear[s] = glm::vec4(0.f, 0.f, 0.f, 18.f);
+		m_lightUniforms.shadowFarEn[s] = glm::vec4(600.f, 0.f, -1.f, 0.f);
 	}
 	if(!m_postProcessEnabled) {
 		return;
@@ -1708,73 +1771,127 @@ void SDLGpuRenderer::gatherSceneLights() {
 	struct Cand {
 		const EERIE_LIGHT * light;
 		float score;
+		float shadowScore;
+		bool isDynamic;
+		bool isVolumetric;
 		bool canCastShadow;
 	};
 	std::vector<Cand> cands;
-	cands.reserve(64);
+	cands.reserve(96);
 	
-	auto consider = [&](const EERIE_LIGHT * l) {
+	auto consider = [&](const EERIE_LIGHT * l, bool isDyn) {
 		if(!l || !l->m_exists || (l->extras & EXTRAS_OFF)) {
 			return;
 		}
-		if((l->extras & EXTRAS_EXTINGUISHABLE) && !l->m_ignitionStatus) {
-			return;
+		if(!isDyn) {
+			// Lit EXTRAS_SEMIDYNAMIC static torches already spawn an active copy in g_dynamicLights
+			if((l->extras & EXTRAS_SEMIDYNAMIC) || !l->m_ignitionStatus) {
+				return;
+			}
 		}
 		if(l->fallend <= 1.f || l->intensity <= 0.01f) {
 			return;
 		}
 		Vec3f d = l->pos - camPos;
 		float dist2 = glm::dot(d, d);
-		float r = l->fallend + 650.f;
+		float r = l->fallend + 750.f;
 		if(dist2 > r * r) {
 			return;
 		}
-		float score = dist2 / std::max(l->fallend * l->fallend, 100.f);
-		bool canCast = !(l->extras & EXTRAS_NOCASTED) && l->fallend >= 110.f && l->intensity >= 0.25f;
-		cands.push_back({ l, score, canCast });
+		float score = dist2 / std::max(l->fallend * l->fallend * (isDyn ? 1.25f : 0.85f), 100.f);
+		// Prioritize dynamic torches/fire/spells for the 4 real-time shadow atlas slots (.llf rooms already bake static shadows)
+		float shadowScore = isDyn ? score : (score * 4.0f + 50.f);
+		for(int p = 0; p < m_prevShadowCount; p++) {
+			if(glm::distance(l->pos, m_prevShadowPositions[p]) < 35.f) {
+				shadowScore *= 0.75f;
+				break;
+			}
+		}
+		bool isVol = isDyn || ((l->extras & (EXTRAS_SPAWNFIRE | EXTRAS_SPAWNSMOKE | EXTRAS_FIREPLACE | EXTRAS_FLARE)) != 0);
+		bool canCast = !(l->extras & EXTRAS_NOCASTED) && l->fallend >= 95.f && l->intensity >= 0.22f;
+		cands.push_back({ l, score, shadowScore, isDyn, isVol, canCast });
 	};
 	
 	for(size_t i = 0; i < g_culledDynamicLightsCount; i++) {
-		consider(g_culledDynamicLights[i]);
+		consider(g_culledDynamicLights[i], true);
 	}
 	for(const EERIE_LIGHT & sl : g_staticLights) {
-		consider(&sl);
+		consider(&sl, false);
 	}
 	
-	if(cands.size() > 16) {
-		std::nth_element(cands.begin(), cands.begin() + 16, cands.end(),
+	if(cands.size() > 32) {
+		std::nth_element(cands.begin(), cands.begin() + 32, cands.end(),
 		                 [](const Cand & a, const Cand & b) { return a.score < b.score; });
-		cands.resize(16);
+		cands.resize(32);
 	}
 	std::sort(cands.begin(), cands.end(),
 	          [](const Cand & a, const Cand & b) { return a.score < b.score; });
 	
-	u32 count = 0;
+	// Select up to 4 distinct omnidirectional shadow-casting lights with temporal hysteresis
+	int assignedSlot[32];
+	std::fill(std::begin(assignedSlot), std::end(assignedSlot), -1);
+	Vec3f chosenShadowPos[4];
 	int shadowSlotsUsed = 0;
-	Vec3f shadowPos0(0.f);
 	
-	for(const Cand & c : cands) {
-		const EERIE_LIGHT * l = c.light;
-		glm::vec3 col(
-			std::pow(std::max(0.f, l->rgb.r), 2.2f),
-			std::pow(std::max(0.f, l->rgb.g), 2.2f),
-			std::pow(std::max(0.f, l->rgb.b), 2.2f)
-		);
-		m_lightUniforms.lights[count].posRadius = glm::vec4(l->pos.x, l->pos.y, l->pos.z, l->fallend);
-		m_lightUniforms.lights[count].colorInt = glm::vec4(col.r, col.g, col.b, l->intensity);
+	if(m_depthSampleable && !cands.empty()) {
+		std::vector<u32> order(cands.size());
+		for(u32 i = 0; i < u32(cands.size()); i++) {
+			order[i] = i;
+		}
+		std::sort(order.begin(), order.end(),
+		          [&](u32 a, u32 b) { return cands[a].shadowScore < cands[b].shadowScore; });
 		
-		if(m_depthSampleable && c.canCastShadow && shadowSlotsUsed < 2) {
-			bool distinct = (shadowSlotsUsed == 0) || (glm::distance(l->pos, shadowPos0) > 85.f);
-			if(distinct) {
-				float zNear = 20.f;
-				float zFar = std::max(l->fallend, zNear + 50.f);
-				m_lightUniforms.shadowPosNear[shadowSlotsUsed] = glm::vec4(l->pos.x, l->pos.y, l->pos.z, zNear);
-				m_lightUniforms.shadowMeta[shadowSlotsUsed] = glm::vec4(zFar, 1.f, float(count), 2.2f);
-				if(shadowSlotsUsed == 0) {
-					shadowPos0 = l->pos;
+		for(u32 idx : order) {
+			if(shadowSlotsUsed >= 4) {
+				break;
+			}
+			const Cand & c = cands[idx];
+			if(!c.canCastShadow) {
+				continue;
+			}
+			bool distinct = true;
+			for(int k = 0; k < shadowSlotsUsed; k++) {
+				if(glm::distance(c.light->pos, chosenShadowPos[k]) < 70.f) {
+					distinct = false;
+					break;
 				}
+			}
+			if(distinct) {
+				assignedSlot[idx] = shadowSlotsUsed;
+				chosenShadowPos[shadowSlotsUsed] = c.light->pos;
 				shadowSlotsUsed++;
 			}
+		}
+	}
+	
+	m_prevShadowCount = shadowSlotsUsed;
+	for(int k = 0; k < shadowSlotsUsed; k++) {
+		m_prevShadowPositions[k] = chosenShadowPos[k];
+	}
+	
+	u32 count = 0;
+	for(u32 idx = 0; idx < u32(cands.size()); idx++) {
+		const Cand & c = cands[idx];
+		const EERIE_LIGHT * l = c.light;
+		glm::vec3 col(
+			srgbChannelToLinear(l->rgb.r),
+			srgbChannelToLinear(l->rgb.g),
+			srgbChannelToLinear(l->rgb.b)
+		);
+		int slot = assignedSlot[idx];
+		float fallstart = std::clamp(l->fallstart, 0.f, std::max(0.f, l->fallend - 1.f));
+		
+		m_lightUniforms.lights[count].posRadius = glm::vec4(l->pos.x, l->pos.y, l->pos.z, l->fallend);
+		m_lightUniforms.lights[count].colorInt = glm::vec4(col.r, col.g, col.b, l->intensity);
+		m_lightUniforms.lights[count].meta = glm::vec4(fallstart,
+		                                               c.isDynamic ? 1.f : 0.f,
+		                                               c.isVolumetric ? 1.f : 0.f,
+		                                               float(slot));
+		if(slot >= 0 && slot < 4) {
+			float zNear = 18.f;
+			float zFar = std::max(l->fallend, zNear + 50.f);
+			m_lightUniforms.shadowPosNear[slot] = glm::vec4(l->pos.x, l->pos.y, l->pos.z, zNear);
+			m_lightUniforms.shadowFarEn[slot] = glm::vec4(zFar, 1.f, float(count), c.isDynamic ? 1.f : 0.f);
 		}
 		count++;
 	}
@@ -1785,12 +1902,18 @@ void SDLGpuRenderer::renderShadowAtlas(SDL_GPUCommandBuffer * cmdBuf) {
 	if(!m_shadowAtlas || !m_pipeShadowSMY || !m_pipeShadowSMY3 || !m_pipeShadowTL) {
 		return;
 	}
-	bool anyShadow = (m_lightUniforms.shadowMeta[0].y > 0.5f) || (m_lightUniforms.shadowMeta[1].y > 0.5f);
+	bool anyShadow = false;
+	for(int s = 0; s < 4; s++) {
+		if(m_lightUniforms.shadowFarEn[s].y > 0.5f) {
+			anyShadow = true;
+			break;
+		}
+	}
 	if(!anyShadow) {
 		return;
 	}
 	
-	// Collect opaque 3D shadow-casting draw indices once per frame
+	// Collect opaque and alpha-cutout (grates/bars/chains) 3D shadow-casting draw indices
 	std::vector<u32> casters;
 	casters.reserve(m_draws.size());
 	for(u32 i = 0; i < u32(m_draws.size()); i++) {
@@ -1798,8 +1921,7 @@ void SDLGpuRenderer::renderShadowAtlas(SDL_GPUCommandBuffer * cmdBuf) {
 		if(!d.inHdr || !d.state.getDepthWrite() || d.topology != SDL_GPU_PRIMITIVETYPE_TRIANGLELIST) {
 			continue;
 		}
-		// Skip additive fire/sparks and alpha-cutout flat decals/cobwebs
-		if(d.fsUniforms.stageAlphaOps.w != 1u || d.fsUniforms.fogParams.z >= 0.f) {
+		if(d.fsUniforms.stageAlphaOps.w != 1u) {
 			continue;
 		}
 		casters.push_back(i);
@@ -1846,20 +1968,20 @@ void SDLGpuRenderer::renderShadowAtlas(SDL_GPUCommandBuffer * cmdBuf) {
 	};
 	
 	SDL_GPUGraphicsPipeline * boundPipe = nullptr;
+	SDL_GPUTexture * boundShadowTex = nullptr;
+	float boundAlphaThresh = -999.f;
 	
-	for(int slot = 0; slot < 2; slot++) {
-		if(m_lightUniforms.shadowMeta[slot].y < 0.5f) {
+	for(int slot = 0; slot < 4; slot++) {
+		if(m_lightUniforms.shadowFarEn[slot].y < 0.5f) {
 			continue;
 		}
 		glm::vec3 lightPos = glm::vec3(m_lightUniforms.shadowPosNear[slot]);
 		float zNear = m_lightUniforms.shadowPosNear[slot].w;
-		float zFar = m_lightUniforms.shadowMeta[slot].x;
+		float zFar = m_lightUniforms.shadowFarEn[slot].x;
 		
 		for(int face = 0; face < 6; face++) {
-			int col = face % 3;
-			int row = face / 3;
-			int tileX = col * 512;
-			int tileY = (slot * 2 + row) * 512;
+			int tileX = face * 512;
+			int tileY = slot * 512;
 			
 			SDL_GPUViewport vp = { float(tileX), float(tileY), 512.f, 512.f, 0.f, 1.f };
 			SDL_SetGPUViewport(shadowPass, &vp);
@@ -1882,6 +2004,31 @@ void SDLGpuRenderer::renderShadowAtlas(SDL_GPUCommandBuffer * cmdBuf) {
 				if(pipe != boundPipe) {
 					SDL_BindGPUGraphicsPipeline(shadowPass, pipe);
 					boundPipe = pipe;
+					boundShadowTex = nullptr;
+					boundAlphaThresh = -999.f;
+				}
+				
+				bool isIntensity0 = (d.fsUniforms.stageColorOps.w & 1u) != 0u;
+				float alphaThresh = (!isIntensity0 && d.fsUniforms.fogParams.z >= 0.f && d.textures[0] && d.textures[0]->getHandle())
+				                    ? d.fsUniforms.fogParams.z
+				                    : -1.f;
+				SDL_GPUTexture * shadowTex = (alphaThresh >= 0.f) ? d.textures[0]->getHandle() : m_dummyWhiteTex;
+				if(shadowTex != boundShadowTex) {
+					SDL_GPUSampler * smp = m_postNearestSampler;
+					if(alphaThresh >= 0.f) {
+						auto sit = m_samplers.find(d.samplerKeys[0]);
+						if(sit != m_samplers.end()) {
+							smp = sit->second;
+						}
+					}
+					SDL_GPUTextureSamplerBinding texBind = { shadowTex, smp };
+					SDL_BindGPUFragmentSamplers(shadowPass, 0, &texBind, 1);
+					boundShadowTex = shadowTex;
+				}
+				if(alphaThresh != boundAlphaThresh) {
+					PostVec4Uniform sfu = { glm::vec4(alphaThresh, 0.f, 0.f, 0.f) };
+					SDL_PushGPUFragmentUniformData(cmdBuf, 0, &sfu, sizeof(sfu));
+					boundAlphaThresh = alphaThresh;
 				}
 				
 				ShadowVsUniforms su = { };
@@ -1938,8 +2085,8 @@ void SDLGpuRenderer::runPostProcess(SDL_GPUCommandBuffer * cmdBuf, u32 width, u3
 	if(m_depthSampleable && m_depthTarget && m_aoTarget && m_aoBlurTemp && m_pipeGtao && m_pipeAoBlur) {
 		GtaoUniforms gtaoU = { };
 		gtaoU.invProj = glm::inverse(m_sceneProjection);
-		gtaoU.texelAndParams = glm::vec4(1.f / float(m_halfWidth), 1.f / float(m_halfHeight), 56.f, 1.45f);
-		gtaoU.projParams = glm::vec4(m_sceneProjection[0][0], -m_sceneProjection[1][1], 1.5f, 54.f);
+		gtaoU.texelAndParams = glm::vec4(1.f / float(m_halfWidth), 1.f / float(m_halfHeight), 52.f, 0.95f);
+		gtaoU.projParams = glm::vec4(m_sceneProjection[0][0], -m_sceneProjection[1][1], 1.5f, 52.f);
 		SDL_GPUTextureSamplerBinding gtaoBind[1] = { { m_depthTarget, m_postNearestSampler } };
 		runFullscreenPass(m_aoTarget, m_halfWidth, m_halfHeight, m_pipeGtao, gtaoBind, 1, &gtaoU, sizeof(gtaoU));
 		
@@ -1963,15 +2110,20 @@ void SDLGpuRenderer::runPostProcess(SDL_GPUCommandBuffer * cmdBuf, u32 width, u3
 	SDL_GPUTexture * volFinalTex = m_dummyWhiteTex;
 	float volStrength = 0.f;
 	if(m_depthSampleable && m_depthTarget && m_volTarget && m_volBlurTemp && m_pipeVolumetric && m_pipeVolBlur) {
+		Color4f fogCf(m_fogColor);
 		VolumetricUniforms volU = { };
 		volU.invViewProj = glm::inverse(m_sceneProjection * m_sceneView);
 		volU.cameraPosAndCount = m_lightUniforms.cameraPosAndCount;
-		volU.volParams = glm::vec4(2.4f, 0.00095f, 0.34f, 1150.f);
-		volU.shadowPosNear[0] = m_lightUniforms.shadowPosNear[0];
-		volU.shadowPosNear[1] = m_lightUniforms.shadowPosNear[1];
-		volU.shadowMeta[0] = m_lightUniforms.shadowMeta[0];
-		volU.shadowMeta[1] = m_lightUniforms.shadowMeta[1];
-		volU.screenAndBias = glm::vec4(float(m_halfWidth), float(m_halfHeight), 0.0025f, 0.38f);
+		volU.volParams = glm::vec4(0.42f, 0.000035f, 0.45f, 520.f);
+		for(int s = 0; s < 4; s++) {
+			volU.shadowPosNear[s] = m_lightUniforms.shadowPosNear[s];
+			volU.shadowFarEn[s] = m_lightUniforms.shadowFarEn[s];
+		}
+		volU.screenAndAmbient = glm::vec4(float(m_halfWidth), float(m_halfHeight),
+		                                  0.f, m_sceneHadFog ? 0.14f : 0.f);
+		volU.levelFogColor = glm::vec4(srgbChannelToLinear(fogCf.r),
+		                               srgbChannelToLinear(fogCf.g),
+		                               srgbChannelToLinear(fogCf.b), 0.f);
 		std::memcpy(volU.lights, m_lightUniforms.lights, sizeof(volU.lights));
 		
 		SDL_GPUTexture * shadowTex = m_shadowAtlas ? m_shadowAtlas : m_dummyWhiteTex;
@@ -1999,12 +2151,12 @@ void SDLGpuRenderer::runPostProcess(SDL_GPUCommandBuffer * cmdBuf, u32 width, u3
 		volStrength = 1.0f;
 	}
 	
-	// 3. Dual-scale HDR Bloom (half-res core + quarter-res wide halo)
+	// 3. Dual-scale HDR Bloom (strictly > 1.35 HDR fire, lava, magic & specular glints — never smearing stone walls)
 	SDL_GPUTexture * bloomNearTex = m_dummyWhiteTex;
 	SDL_GPUTexture * bloomWideTex = m_dummyWhiteTex;
 	float bloomStrength = 0.f;
 	if(m_bloomNearA && m_bloomNearB && m_bloomWideA && m_bloomWideB && m_pipeBloomPrefilter && m_pipeBloomBlur) {
-		PostVec4Uniform preU = { glm::vec4(1.f / float(width), 1.f / float(height), 0.78f, 0.45f) };
+		PostVec4Uniform preU = { glm::vec4(1.f / float(width), 1.f / float(height), 1.35f, 0.24f) };
 		SDL_GPUTextureSamplerBinding preBind[1] = { { m_hdrTarget, m_postLinearSampler } };
 		runFullscreenPass(m_bloomNearA, m_halfWidth, m_halfHeight, m_pipeBloomPrefilter, preBind, 1, &preU, sizeof(preU));
 		
@@ -2037,12 +2189,12 @@ void SDLGpuRenderer::runPostProcess(SDL_GPUCommandBuffer * cmdBuf, u32 width, u3
 		
 		bloomNearTex = m_bloomNearA;
 		bloomWideTex = m_bloomWideA;
-		bloomStrength = 0.34f;
+		bloomStrength = 0.22f;
 	}
 	
 	// 4. Final Hybrid Filmic (PBR Neutral + ACES Fitted) Composite -> m_colorTarget (ready for crisp 2D HUD overlay)
 	TonemapUniforms tmU = { };
-	tmU.params = glm::vec4(1.10f, bloomStrength, (aoFinalTex != m_dummyWhiteTex) ? 0.92f : 0.f, m_gamma);
+	tmU.params = glm::vec4(1.04f, bloomStrength, (aoFinalTex != m_dummyWhiteTex) ? 0.38f : 0.f, m_gamma);
 	tmU.screenSize = glm::vec4(float(width), float(height), 1.f, volStrength);
 	SDL_GPUTextureSamplerBinding tmBind[5] = {
 		{ m_hdrTarget, m_postLinearSampler },
@@ -2226,6 +2378,8 @@ void SDLGpuRenderer::flushFrameToOffscreen(SDL_GPUCommandBuffer * cmdBuf, u32 wi
 				}
 				bindings[s] = { texHandle, smp };
 			}
+			auto pbrIt = m_samplers.find(d.pbrSamplerKey);
+			SDL_GPUSampler * pbrSmp = (pbrIt != m_samplers.end()) ? pbrIt->second : smp0;
 			SDL_GPUTexture * normalHandle = (d.textures[0] && d.textures[0]->getNormalHandle())
 			                                ? d.textures[0]->getNormalHandle()
 			                                : m_dummyFlatNormalTex;
@@ -2233,8 +2387,8 @@ void SDLGpuRenderer::flushFrameToOffscreen(SDL_GPUCommandBuffer * cmdBuf, u32 wi
 			                             ? d.textures[0]->getOrmHandle()
 			                             : m_dummyDefaultOrmTex;
 			SDL_GPUTexture * shadowHandle = m_shadowAtlas ? m_shadowAtlas : m_dummyWhiteTex;
-			bindings[3] = { normalHandle, smp0 };
-			bindings[4] = { ormHandle, smp0 };
+			bindings[3] = { normalHandle, pbrSmp };
+			bindings[4] = { ormHandle, pbrSmp };
 			bindings[5] = { shadowHandle, m_postNearestSampler };
 			SDL_BindGPUFragmentSamplers(pass, 0, bindings, 6);
 			
@@ -2268,6 +2422,7 @@ void SDLGpuRenderer::resetFrameState() {
 	m_clears.clear();
 	m_draws.clear();
 	m_commands.clear();
+	m_sceneHadFog = false;
 }
 
 void SDLGpuRenderer::present() {

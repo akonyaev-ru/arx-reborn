@@ -3,6 +3,7 @@
 layout(location = 0) in vec4 in_posW;
 layout(location = 1) in vec4 in_color;
 layout(location = 2) in vec2 in_uv0;
+layout(location = 3) in vec3 in_norm;
 
 layout(set = 1, binding = 0) uniform VsUniforms {
 	mat4 viewProj;
@@ -17,6 +18,7 @@ layout(location = 2) out vec2 v_uv1;
 layout(location = 3) out vec2 v_uv2;
 layout(location = 4) out float v_fogDepth;
 layout(location = 5) out vec4 v_worldPos;
+layout(location = 6) out vec3 v_normal;
 
 void main() {
 	vec4 clip;
@@ -26,10 +28,12 @@ void main() {
 	clip.w = in_posW.w;
 	gl_Position = clip;
 
-	if(in_posW.w > 1.05) {
+	float nLen2 = dot(in_norm, in_norm);
+	if(in_posW.w > 1.05 && nLen2 > 0.01) {
 		vec4 wp = u.invViewProj * clip;
 		float invW = (abs(wp.w) > 1e-5) ? (1.0 / wp.w) : 0.0;
-		v_worldPos = vec4(wp.xyz * invW, (abs(wp.w) > 1e-5) ? 1.0 : 0.0);
+		// w = 2.0 marks 3D entities/NPCs with smooth world-space vertex normals for full per-pixel GPU lighting
+		v_worldPos = vec4(wp.xyz * invW, (abs(wp.w) > 1e-5) ? 2.0 : 0.0);
 	} else {
 		v_worldPos = vec4(0.0);
 	}
@@ -39,4 +43,5 @@ void main() {
 	v_uv1 = vec2(0.0);
 	v_uv2 = vec2(0.0);
 	v_fogDepth = in_posW.w;
+	v_normal = in_norm;
 }

@@ -73,21 +73,26 @@ struct TexturedVertex {
 	ColorRGBA color;
 	
 	Vec2f uv = Vec2f(0.f);
+	Vec3f norm = Vec3f(0.f);
 	
 	constexpr TexturedVertex() arx_noexcept_default
 	
-	constexpr TexturedVertex(const Vec3f & _p, float _w, ColorRGBA _color, Vec2f _uv) noexcept
+	constexpr TexturedVertex(const Vec3f & _p, float _w, ColorRGBA _color, Vec2f _uv,
+	                         const Vec3f & _norm = Vec3f(0.f)) noexcept
 		: p(_p)
 		, w(_w)
 		, color(_color)
 		, uv(_uv)
+		, norm(_norm)
 	{ }
 	
-	constexpr TexturedVertex(const Vec4f & _p, ColorRGBA _color, Vec2f _uv) noexcept
+	constexpr TexturedVertex(const Vec4f & _p, ColorRGBA _color, Vec2f _uv,
+	                         const Vec3f & _norm = Vec3f(0.f)) noexcept
 		: p(_p)
 		, w(_p.w)
 		, color(_color)
 		, uv(_uv)
+		, norm(_norm)
 	{ }
 	
 };
@@ -100,6 +105,7 @@ struct SMY_VERTEX {
 	Vec3f p = Vec3f(0.f);
 	ColorRGBA color;
 	Vec2f uv = Vec2f(0.f);
+	Vec3f norm = Vec3f(0.f);
 	
 	constexpr SMY_VERTEX() arx_noexcept_default
 	
@@ -110,6 +116,7 @@ struct SMY_VERTEX3 {
 	Vec3f p = Vec3f(0.f);
 	ColorRGBA color;
 	Vec2f uv[3] = { Vec2f(0.f), Vec2f(0.f), Vec2f(0.f) };
+	Vec3f norm = Vec3f(0.f);
 	
 	constexpr SMY_VERTEX3() arx_noexcept_default
 	

@@ -462,7 +462,8 @@ static bool Cedric_IO_Visible(const Vec3f & pos) {
 }
 
 /* Object dynamic lighting */
-static void Cedric_ApplyLighting(ShaderLight lights[], size_t lightsCount, EERIE_3DOBJ * eobj, Skeleton * obj, const ColorMod & colorMod) {
+static void Cedric_ApplyLighting(ShaderLight lights[], size_t lightsCount, EERIE_3DOBJ * eobj,
+                                 Skeleton * obj, const ColorMod & colorMod, bool gpuPerPixel) {
 	
 	ARX_PROFILE_FUNC();
 	
@@ -477,7 +478,14 @@ static void Cedric_ApplyLighting(ShaderLight lights[], size_t lightsCount, EERIE
 		for(VertexId vertex : eobj->m_boneVertices[group]) {
 			const Vec3f & position = eobj->vertexWorldPositions[vertex].v;
 			Vec3f normal = quat * eobj->vertexlist[vertex].norm;
-			eobj->vertexColors[vertex] = ApplyLight(lights, lightsCount, position, normal, colorMod);
+			float nLen2 = glm::dot(normal, normal);
+			if(nLen2 > 1e-8f) {
+				normal *= (1.f / std::sqrt(nLen2));
+			}
+			eobj->vertexWorldPositions[vertex].norm = normal;
+			eobj->vertexColors[vertex] = ApplyLight(gpuPerPixel ? nullptr : lights,
+			                                        gpuPerPixel ? 0 : lightsCount,
+			                                        position, normal, colorMod);
 		}
 	}
 	
@@ -685,18 +693,33 @@ void DrawEERIEInter_Render(EERIE_3DOBJ * eobj, const TransformInfo & t, Entity *
 		float fTransp = 0.f;
 		TexturedVertex * tvList = GetNewVertexList(pTex->m_modelBatch, face, invisibility, fTransp);
 		
+		const bool gpuPerPixelFace = GRenderer->usesGpuDynamicLighting()
+		                             && !(io && player.m_improve)
+		                             && !(io && (io->halo.flags & HALO_ACTIVE))
+		                             && colorMod.factor == Color3f::white
+		                             && colorMod.term == Color3f::black
+		                             && invisibility <= 0.f
+		                             && !(face.facetype & (POLY_GLOW | POLY_TRANS));
+		
 		for(size_t n = 0; n < 3; n++) {
 			
 			const Vec3f & position = eobj->vertexWorldPositions[face.vid[n]].v;
 			Vec3f normal = t.rotation * (useFaceNormal ? face.norm : eobj->vertexlist[face.vid[n]].norm);
+			float nLen2 = glm::dot(normal, normal);
+			if(nLen2 > 1e-8f) {
+				normal *= (1.f / std::sqrt(nLen2));
+			}
 			float diffuse = useFaceNormal ? 0.5f : 1.f;
 			
-			eobj->vertexColors[face.vid[n]] = ApplyLight(lights, lightsCount, position, normal, colorMod, diffuse);
+			eobj->vertexColors[face.vid[n]] = ApplyLight(gpuPerPixelFace ? nullptr : lights,
+			                                             gpuPerPixelFace ? 0 : lightsCount,
+			                                             position, normal, colorMod, diffuse);
 			
 			tvList[n].p = Vec3f(eobj->vertexClipPositions[face.vid[n]]);
 			tvList[n].w = eobj->vertexClipPositions[face.vid[n]].w;
 			tvList[n].uv.x = face.u[n];
 			tvList[n].uv.y = face.v[n];
+			tvList[n].norm = gpuPerPixelFace ? (normal * diffuse) : Vec3f(0.f);
 			
 			// Treat WATER Polys (modify UVs)
 			if(face.facetype & POLY_WATER) {
@@ -974,7 +997,7 @@ static void AddAnimatedObjectHalo(const HaloInfo & haloInfo, const VertexId * pa
 }
 
 static void Cedric_RenderObject(EERIE_3DOBJ * eobj, Skeleton * obj, Entity * io,
-                                const Vec3f & pos, float invisibility) {
+                                const Vec3f & pos, float invisibility, bool gpuPerPixel) {
 	
 	ARX_PROFILE_FUNC();
 	
@@ -1035,11 +1058,14 @@ static void Cedric_RenderObject(EERIE_3DOBJ * eobj, Skeleton * obj, Entity * io,
 		
 		TexturedVertex * tvList = GetNewVertexList(pTex->m_modelBatch, face, invisibility, fTransp);
 		
+		const bool gpuPerPixelSkinned = gpuPerPixel && !(face.facetype & (POLY_GLOW | POLY_TRANS));
+		
 		for(size_t n = 0; n < 3; n++) {
 			tvList[n].p = Vec3f(eobj->vertexClipPositions[face.vid[n]]);
 			tvList[n].w = eobj->vertexClipPositions[face.vid[n]].w;
 			tvList[n].uv = Vec2f(face.u[n], face.v[n]);
 			tvList[n].color = eobj->vertexColors[face.vid[n]];
+			tvList[n].norm = gpuPerPixelSkinned ? eobj->vertexWorldPositions[face.vid[n]].norm : Vec3f(0.f);
 		}
 		
 		if((face.facetype & POLY_TRANS) || invisibility > 0.f) {
@@ -1054,6 +1080,7 @@ static void Cedric_RenderObject(EERIE_3DOBJ * eobj, Skeleton * obj, Entity * io,
 			TexturedVertex * tv2 = PushVertexInTable(TexSpecialColor.m_modelBatch[BatchBucket_Opaque]);
 			std::copy(tvList, tvList + 3, tv2);
 			tv2[0].color = tv2[1].color = tv2[2].color = glowColor;
+			tv2[0].norm = tv2[1].norm = tv2[2].norm = Vec3f(0.f);
 		}
 		
 	}
@@ -1083,9 +1110,16 @@ static void Cedric_AnimateDrawEntityRender(EERIE_3DOBJ * eobj, const Vec3f & pos
 	size_t lightsCount;
 	UpdateLlights(lights, lightsCount, tv, false);
 	
-	Cedric_ApplyLighting(lights, lightsCount, eobj, obj, colorMod);
+	const bool gpuPerPixel = GRenderer->usesGpuDynamicLighting()
+	                         && !player.m_improve
+	                         && !(io && (io->halo.flags & HALO_ACTIVE))
+	                         && colorMod.factor == Color3f::white
+	                         && colorMod.term == Color3f::black
+	                         && invisibility <= 0.f;
 	
-	Cedric_RenderObject(eobj, obj, io, pos, invisibility);
+	Cedric_ApplyLighting(lights, lightsCount, eobj, obj, colorMod, gpuPerPixel);
+	
+	Cedric_RenderObject(eobj, obj, io, pos, invisibility, gpuPerPixel);
 	
 	// Now we can render Linked Objects
 	for(const EERIE_LINKED & link : eobj->linked) {

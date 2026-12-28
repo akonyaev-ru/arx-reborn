@@ -8,16 +8,18 @@ layout(set = 2, binding = 1) uniform sampler2D u_shadowAtlas;
 struct GpuLight {
 	vec4 posRadius; // xyz = world pos, w = falloff end radius
 	vec4 colorInt;  // rgb = linear light color, w = intensity
+	vec4 meta;      // x = fallstart, y = isDynamic, z = isVolumetric, w = shadowSlot (-1 or 0..3)
 };
 
 layout(set = 3, binding = 0) uniform VolumetricUniforms {
 	mat4 invViewProj;
-	vec4 cameraPosAndCount; // xyz = camera world pos, w = active light count (0..16)
-	vec4 volParams;         // x = scatterStrength, y = fogDensity, z = gPhase (Henyey-Greenstein), w = maxDist
-	vec4 shadowPosNear[2];  // xyz = shadow light world pos, w = near plane
-	vec4 shadowMeta[2];     // x = far plane, y = enabled (0/1), z = lightIndex (-1 if none), w = unused
-	vec4 screenAndBias;     // xy = halfRes size, z = shadowBias, w = ambientFogStrength
-	GpuLight lights[16];
+	vec4 cameraPosAndCount; // xyz = camera world pos, w = active light count (0..32)
+	vec4 volParams;         // x = scatterStrength, y = fogDensity, z = gPhase, w = maxDist
+	vec4 shadowPosNear[4];  // xyz = shadow light world pos, w = near plane
+	vec4 shadowFarEn[4];    // x = far plane, y = enabled (0/1), z = lightIndex, w = unused
+	vec4 screenAndAmbient;  // xy = halfRes size, z = unused, w = levelFogStrength
+	vec4 levelFogColor;     // rgb = linear level fog color, w = unused
+	GpuLight lights[32];
 } u;
 
 layout(location = 0) out vec4 out_vol;
@@ -35,21 +37,20 @@ vec3 reconstructWorldPos(vec2 uv, float depth) {
 	return wp.xyz / max(wp.w, 1e-5);
 }
 
-// Henyey-Greenstein phase function for forward-scattered firelight halos & god-rays
 float hgPhase(float cosTheta, float g) {
 	float g2 = g * g;
 	float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 0.05);
 	return (1.0 - g2) / (4.0 * PI * pow(denom, 1.5));
 }
 
-// Single-tap shadow visibility in 6-face 2D atlas (3x4 tiles of 512x512, 2 lights stacked vertically)
+// Single-tap lookup in 6x4 shadow atlas (3072x2048: 6 faces x 4 shadow lights)
 float sampleShadowPoint(int slot, vec3 worldPos) {
-	if(u.shadowMeta[slot].y < 0.5) {
+	if(slot < 0 || slot >= 4 || u.shadowFarEn[slot].y < 0.5) {
 		return 1.0;
 	}
 	vec3 lightPos = u.shadowPosNear[slot].xyz;
 	float zNear = u.shadowPosNear[slot].w;
-	float zFar = u.shadowMeta[slot].x;
+	float zFar = u.shadowFarEn[slot].x;
 	vec3 v = worldPos - lightPos;
 	vec3 av = abs(v);
 	float major = max(av.x, max(av.y, av.z));
@@ -57,38 +58,37 @@ float sampleShadowPoint(int slot, vec3 worldPos) {
 		return 1.0;
 	}
 
-	float col = 0.0;
-	float row = 0.0;
+	float faceIdx = 0.0;
 	vec2 localUV = vec2(0.5);
 
 	if(av.x >= av.y && av.x >= av.z) {
 		if(v.x > 0.0) {
-			col = 0.0; row = 0.0;
+			faceIdx = 0.0;
 			localUV = vec2(0.5 - 0.5 * (v.z / av.x), 0.5 - 0.5 * (v.y / av.x));
 		} else {
-			col = 1.0; row = 0.0;
+			faceIdx = 1.0;
 			localUV = vec2(0.5 + 0.5 * (v.z / av.x), 0.5 - 0.5 * (v.y / av.x));
 		}
 	} else if(av.y >= av.x && av.y >= av.z) {
 		if(v.y > 0.0) {
-			col = 2.0; row = 0.0;
+			faceIdx = 2.0;
 			localUV = vec2(0.5 + 0.5 * (v.x / av.y), 0.5 + 0.5 * (v.z / av.y));
 		} else {
-			col = 0.0; row = 1.0;
+			faceIdx = 3.0;
 			localUV = vec2(0.5 + 0.5 * (v.x / av.y), 0.5 - 0.5 * (v.z / av.y));
 		}
 	} else {
 		if(v.z > 0.0) {
-			col = 1.0; row = 1.0;
+			faceIdx = 4.0;
 			localUV = vec2(0.5 + 0.5 * (v.x / av.z), 0.5 - 0.5 * (v.y / av.z));
 		} else {
-			col = 2.0; row = 1.0;
+			faceIdx = 5.0;
 			localUV = vec2(0.5 - 0.5 * (v.x / av.z), 0.5 - 0.5 * (v.y / av.z));
 		}
 	}
 
 	localUV = clamp(localUV, vec2(0.002), vec2(0.998));
-	vec2 atlasUV = vec2((col + localUV.x) / 3.0, (float(slot) * 2.0 + row + localUV.y) / 4.0);
+	vec2 atlasUV = vec2((faceIdx + localUV.x) / 6.0, (float(slot) + localUV.y) / 4.0);
 	float storedDepth = texture(u_shadowAtlas, atlasUV).r;
 	float expectedDepth = (zFar / max(zFar - zNear, 1.0)) * (1.0 - zNear / major);
 	return (expectedDepth - 0.0025 <= storedDepth) ? 1.0 : 0.0;
@@ -109,19 +109,17 @@ void main() {
 	vec3 ray = endPos - camPos;
 	float totalDist = length(ray);
 	float marchDist = min(totalDist, u.volParams.w);
-	if(marchDist < 12.0) {
+	if(marchDist < 16.0) {
 		out_vol = vec4(0.0);
 		return;
 	}
 
 	vec3 rayDir = ray / max(totalDist, 1e-4);
 	int lightCount = int(u.cameraPosAndCount.w + 0.5);
-	int shadowIdx0 = int(u.shadowMeta[0].z + 0.5);
-	int shadowIdx1 = int(u.shadowMeta[1].z + 0.5);
 
-	const int STEPS = 14;
+	const int STEPS = 12;
 	float stepLen = marchDist / float(STEPS);
-	vec2 px = v_uv * u.screenAndBias.xy;
+	vec2 px = v_uv * u.screenAndAmbient.xy;
 	float jitter = ign(px);
 
 	vec3 accum = vec3(0.0);
@@ -131,56 +129,57 @@ void main() {
 		float t = (float(s) + jitter) * stepLen;
 		vec3 P = camPos + rayDir * t;
 
-		// Subtle distance-weighted subterranean mist density (thicker further down tunnels, clean right near camera)
-		float nearFade = smoothstep(20.0, 140.0, t);
+		float nearFade = smoothstep(25.0, 160.0, t);
 		float density = u.volParams.y * nearFade;
-		if(density <= 1e-6) {
+		if(density <= 1e-7) {
 			continue;
 		}
 
-		// Shadow visibility for the 2 hero shadow-casting torches (creates real god-rays through bars & doorways!)
-		float vis0 = (u.shadowMeta[0].y > 0.5) ? sampleShadowPoint(0, P) : 1.0;
-		float vis1 = (u.shadowMeta[1].y > 0.5) ? sampleShadowPoint(1, P) : 1.0;
+		float visSlot[4];
+		visSlot[0] = (u.shadowFarEn[0].y > 0.5) ? sampleShadowPoint(0, P) : 1.0;
+		visSlot[1] = (u.shadowFarEn[1].y > 0.5) ? sampleShadowPoint(1, P) : 1.0;
+		visSlot[2] = (u.shadowFarEn[2].y > 0.5) ? sampleShadowPoint(2, P) : 1.0;
+		visSlot[3] = (u.shadowFarEn[3].y > 0.5) ? sampleShadowPoint(3, P) : 1.0;
 
 		vec3 stepLight = vec3(0.0);
-		for(int i = 0; i < 16; i++) {
+		for(int i = 0; i < 32; i++) {
 			if(i >= lightCount) {
 				break;
 			}
+			// Only scatter volumetric air around shadow-mapped real fire/torches so fog can NEVER bleed through solid walls/ridges!
+			if(u.lights[i].meta.z < 0.5) {
+				continue;
+			}
+			int slot = (u.lights[i].meta.w >= -0.2) ? int(u.lights[i].meta.w + 0.5) : -1;
+			if(slot < 0 || slot >= 4) {
+				continue;
+			}
+
 			vec3 toL = u.lights[i].posRadius.xyz - P;
 			float radius = max(u.lights[i].posRadius.w, 1.0);
 			float d2 = dot(toL, toL);
-			if(d2 >= radius * radius || d2 < 4.0) {
+			if(d2 >= radius * radius || d2 < 9.0) {
 				continue;
 			}
 			float d = sqrt(d2);
 			vec3 L = toL / d;
 
-			// Smooth near-core fade so invisible mid-air ambient cave lights never form floating glowing orbs
-			float coreFade = smoothstep(24.0, 110.0, d);
+			float coreFade = smoothstep(18.0, 75.0, d);
 			float att = clamp(1.0 - d / radius, 0.0, 1.0);
-			att = (att * att * coreFade) / (1.8 + d2 * 0.000018);
+			att = (att * att * coreFade) / (2.2 + d2 * 0.000028);
 
-			float vis = 1.0;
-			if(i == shadowIdx0) {
-				vis = vis0;
-			} else if(i == shadowIdx1) {
-				vis = vis1;
-			}
-
-			// Restrained Henyey-Greenstein + isotropic dungeon dust mix
+			float vis = visSlot[slot];
 			float cosTheta = dot(rayDir, L);
-			float phase = mix(1.0 / (4.0 * PI), hgPhase(cosTheta, g), 0.45);
+			float phase = mix(1.0 / (4.0 * PI), hgPhase(cosTheta, g), 0.48);
 			vec3 contrib = u.lights[i].colorInt.rgb * (u.lights[i].colorInt.w * att * phase * vis);
-			stepLight += min(contrib, vec3(0.10));
+			stepLight += min(contrib, vec3(0.09));
 		}
 
-		// Gentle cool subterranean ambient air scatter in distant corridors
-		vec3 ambientAir = vec3(0.018, 0.024, 0.036) * u.screenAndBias.w * smoothstep(220.0, 950.0, t);
+		// Zero artificial grey-blue milk in pitch-black dungeons; use only real level fog color if active
+		vec3 ambientAir = u.levelFogColor.rgb * (u.screenAndAmbient.w * smoothstep(300.0, 1050.0, t));
 		accum += (stepLight * u.volParams.x + ambientAir) * (density * stepLen);
 	}
 
-	// Soft clamp to prevent over-bright whiteout when standing directly inside a torch
-	accum = accum / (1.0 + accum * 0.45);
-	out_vol = vec4(min(accum, vec3(1.2)), 1.0);
+	accum = accum / (1.0 + accum * 0.5);
+	out_vol = vec4(min(accum, vec3(0.75)), 1.0);
 }

@@ -62,6 +62,7 @@ public:
 	SDL_GPUTexture * getOrmHandle() const { return m_ormHandle; }
 	bool hasNormalMap() const { return m_normalHandle != nullptr; }
 	bool hasOrmMap() const { return m_ormHandle != nullptr; }
+	bool isHardwareSrgb() const { return m_isHardwareSrgb; }
 	SurfaceKind getSurfaceKind() const { return m_surfaceKind; }
 	u32 getMipLevels() const { return m_mipLevels; }
 	u32 getNormalMipLevels() const { return m_normalMipLevels; }
@@ -97,6 +98,7 @@ private:
 	u32 m_ormMipLevels;
 	Vec2i m_normalSize;
 	Vec2i m_ormSize;
+	bool m_isHardwareSrgb;
 	bool m_pendingUpload;
 	std::vector<u8> m_stagingRgba;
 	std::vector<u8> m_normalStagingRgba;
@@ -194,6 +196,8 @@ public:
 	
 	void begin3DScene() override;
 	void end3DScene() override;
+	[[nodiscard]] bool usesGpuDynamicLighting() const override { return m_postProcessEnabled; }
+	[[nodiscard]] bool supportsSrgbAlbedo() const { return m_srgbAlbedoSupported; }
 	
 	void present();
 	bool setVSync(int vsync);
@@ -226,15 +230,16 @@ private:
 	struct alignas(16) GpuLight {
 		glm::vec4 posRadius;
 		glm::vec4 colorInt;
+		glm::vec4 meta;
 	};
 	
 	struct alignas(16) LightUniforms {
 		glm::vec4 cameraPosAndCount;
 		glm::vec4 pbrParams;
 		glm::vec4 envTime;
-		glm::vec4 shadowPosNear[2];
-		glm::vec4 shadowMeta[2];
-		GpuLight lights[16];
+		glm::vec4 shadowPosNear[4];
+		glm::vec4 shadowFarEn[4];
+		GpuLight lights[32];
 	};
 	
 	struct alignas(16) ShadowVsUniforms {
@@ -247,10 +252,11 @@ private:
 		glm::mat4 invViewProj;
 		glm::vec4 cameraPosAndCount;
 		glm::vec4 volParams;
-		glm::vec4 shadowPosNear[2];
-		glm::vec4 shadowMeta[2];
-		glm::vec4 screenAndBias;
-		GpuLight lights[16];
+		glm::vec4 shadowPosNear[4];
+		glm::vec4 shadowFarEn[4];
+		glm::vec4 screenAndAmbient;
+		glm::vec4 levelFogColor;
+		GpuLight lights[32];
 	};
 	
 	struct alignas(16) GtaoUniforms {
@@ -293,6 +299,7 @@ private:
 		FsUniforms fsUniforms;
 		SDLGpuTexture * textures[3];
 		u32 samplerKeys[3];
+		u32 pbrSamplerKey;
 	};
 	
 	struct FrameCommand {
@@ -324,7 +331,9 @@ private:
 	SDL_GPUSampler * getOrCreateSampler(u32 key, TextureStage::WrapMode wrap,
 	                                    TextureStage::FilterMode minF, TextureStage::FilterMode magF,
 	                                    bool hasMipmaps, float lodBias);
-	u32 makeSamplerKey(const SDLGpuTextureStage * stage, const SDLGpuTexture * tex) const;
+	u32 makeSamplerKey(TextureStage::WrapMode wrap, TextureStage::FilterMode minF,
+	                   TextureStage::FilterMode magF, bool hasMipmaps, float lodBias) const;
+	float clampStageLodBias(float rawBias) const;
 	
 	SDL_Window * m_window;
 	SDL_GPUDevice * m_device;
@@ -333,6 +342,7 @@ private:
 	SDL_GPUTextureFormat m_hdrFormat;
 	SDL_GPUTextureFormat m_depthFormat;
 	bool m_depthSampleable;
+	bool m_srgbAlbedoSupported;
 	bool m_postProcessEnabled;
 	
 	SDL_GPUShader * m_vsTL;
@@ -389,6 +399,8 @@ private:
 	SDL_GPUTexture * m_dummyDefaultOrmTex;
 	
 	LightUniforms m_lightUniforms;
+	Vec3f m_prevShadowPositions[4];
+	int m_prevShadowCount;
 	
 	SDL_GPUBuffer * m_vertexGpuBuf;
 	SDL_GPUTransferBuffer * m_vertexTransferBuf;
@@ -425,7 +437,9 @@ private:
 	float m_maxAnisotropy;
 	float m_maxSupportedAnisotropy;
 	float m_gamma;
+	Vec3f m_sceneCameraPos;
 	bool m_in3DScene;
+	bool m_sceneHadFog;
 	bool m_hasRenderedOffscreen;
 	
 };

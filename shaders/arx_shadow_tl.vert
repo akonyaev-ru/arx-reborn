@@ -1,6 +1,7 @@
 #version 450
 
 layout(location = 0) in vec4 in_posW;
+layout(location = 1) in vec2 in_uv0;
 
 layout(set = 1, binding = 0) uniform ShadowVsUniforms {
 	mat4 lightViewProj;
@@ -8,7 +9,10 @@ layout(set = 1, binding = 0) uniform ShadowVsUniforms {
 	vec4 viewportScale; // (2/W, -2/H, -1 + 1/W, 1 - 1/H)
 } u;
 
+layout(location = 0) out vec2 v_uv0;
+
 void main() {
+	v_uv0 = in_uv0;
 	if(in_posW.w <= 1.05) {
 		gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 		return;
