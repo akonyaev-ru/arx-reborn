@@ -47,6 +47,12 @@ float applyAlphaOp(uint op, float prev, float tex) {
 	return prev;
 }
 
+vec3 srgbToLinear(vec3 c) {
+	vec3 lo = c / 12.92;
+	vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
+	return mix(lo, hi, step(vec3(0.04045), c));
+}
+
 void main() {
 	vec4 res = v_color;
 	uint intensityMask = u.stageColorOps.w;
@@ -98,6 +104,19 @@ void main() {
 		float denom = max(u.fogParams.y - u.fogParams.x, 1e-4);
 		float factor = clamp((u.fogParams.y - v_fogDepth) / denom, 0.0, 1.0);
 		res.rgb = mix(u.fogColor.rgb, res.rgb, factor);
+	}
+
+	// stageAlphaOps.w: 0 = LDR sRGB 2D/UI, 1 = Linear HDR 3D opaque/alpha, 2 = Linear HDR 3D additive/emissive
+	uint hdrMode = u.stageAlphaOps.w;
+	if(hdrMode != 0u) {
+		vec3 lin = srgbToLinear(clamp(res.rgb, 0.0, 1.0));
+		if(hdrMode == 2u) {
+			// Additive fire, sparks, torch glow, and magic halos radiate into true HDR (>1.0) for Bloom
+			float lum = dot(lin, vec3(0.2126, 0.7152, 0.0722));
+			float boost = mix(1.35, 3.6, smoothstep(0.08, 0.70, lum));
+			lin *= boost;
+		}
+		res.rgb = lin;
 	}
 
 	out_color = res;

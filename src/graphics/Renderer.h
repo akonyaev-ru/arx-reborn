@@ -381,6 +381,10 @@ public:
 	virtual bool getSnapshot(Image & image) = 0;
 	virtual bool getSnapshot(Image & image, size_t width, size_t height) = 0;
 	
+	//! Hooks bracketing the 3D world render pass before 2D HUD/UI compositing (used by HDR/post-process backends)
+	virtual void begin3DScene() { }
+	virtual void end3DScene() { }
+	
 	void setRenderState(RenderState state) noexcept { m_state = state; }
 	[[nodiscard]] RenderState getRenderState() const noexcept { return m_state; }
 	

@@ -154,6 +154,9 @@ public:
 	bool getSnapshot(Image & image) override;
 	bool getSnapshot(Image & image, size_t width, size_t height) override;
 	
+	void begin3DScene() override;
+	void end3DScene() override;
+	
 	void present();
 	bool setVSync(int vsync);
 	void setGamma(float gamma) { m_gamma = gamma; }
@@ -181,9 +184,25 @@ private:
 		glm::uvec4 stageAlphaOps;
 	};
 	
+	struct alignas(16) GtaoUniforms {
+		glm::mat4 invProj;
+		glm::vec4 texelAndParams;
+		glm::vec4 projParams;
+	};
+	
+	struct alignas(16) PostVec4Uniform {
+		glm::vec4 data;
+	};
+	
+	struct alignas(16) TonemapUniforms {
+		glm::vec4 params;
+		glm::vec4 screenSize;
+	};
+	
 	struct ClearCmd {
 		bool clearColor;
 		bool clearDepth;
+		bool inHdr;
 		SDL_FColor color;
 		float depth;
 	};
@@ -193,6 +212,7 @@ private:
 		SDL_GPUPrimitiveType topology;
 		FillMode fillMode;
 		RenderState state;
+		bool inHdr;
 		Rect viewport;
 		Rect scissor;
 		u32 vertexByteOffset;
@@ -210,6 +230,7 @@ private:
 		enum Type : u8 {
 			CmdClear,
 			CmdDraw,
+			CmdEnd3DScene,
 		};
 		Type type;
 		u32 index; // index into m_clears or m_draws
@@ -217,16 +238,18 @@ private:
 	
 	void shutdown();
 	void createShaders();
+	void createPostProcessPipelines();
 	void createDummyTexture();
 	void ensureRenderTargets(u32 width, u32 height);
 	void releaseRenderTargets();
 	void ensureGpuBuffers(u32 vertexBytes, u32 indexBytes);
+	void runPostProcess(SDL_GPUCommandBuffer * cmdBuf, u32 width, u32 height);
 	void flushFrameToOffscreen(SDL_GPUCommandBuffer * cmdBuf, u32 width, u32 height);
 	void flushPendingTextureUploads(SDL_GPUCommandBuffer * cmdBuf);
 	void resetFrameState();
 	
 	SDL_GPUGraphicsPipeline * getOrCreatePipeline(VertexLayout layout, SDL_GPUPrimitiveType topology,
-	                                              FillMode fillMode, RenderState state);
+	                                              FillMode fillMode, RenderState state, bool inHdr);
 	SDL_GPUSampler * getOrCreateSampler(u32 key, TextureStage::WrapMode wrap,
 	                                    TextureStage::FilterMode minF, TextureStage::FilterMode magF,
 	                                    bool hasMipmaps, float lodBias);
@@ -236,17 +259,46 @@ private:
 	SDL_GPUDevice * m_device;
 	bool m_windowClaimed;
 	SDL_GPUTextureFormat m_colorFormat;
+	SDL_GPUTextureFormat m_hdrFormat;
 	SDL_GPUTextureFormat m_depthFormat;
+	bool m_depthSampleable;
+	bool m_postProcessEnabled;
 	
 	SDL_GPUShader * m_vsTL;
 	SDL_GPUShader * m_vsSMY;
 	SDL_GPUShader * m_vsSMY3;
 	SDL_GPUShader * m_fsLegacy;
+	SDL_GPUShader * m_vsFullscreen;
+	SDL_GPUShader * m_fsGtao;
+	SDL_GPUShader * m_fsAoBlur;
+	SDL_GPUShader * m_fsBloomPrefilter;
+	SDL_GPUShader * m_fsBloomBlur;
+	SDL_GPUShader * m_fsTonemap;
 	
+	SDL_GPUGraphicsPipeline * m_pipeGtao;
+	SDL_GPUGraphicsPipeline * m_pipeAoBlur;
+	SDL_GPUGraphicsPipeline * m_pipeBloomPrefilter;
+	SDL_GPUGraphicsPipeline * m_pipeBloomBlur;
+	SDL_GPUGraphicsPipeline * m_pipeTonemap;
+	
+	SDL_GPUSampler * m_postLinearSampler;
+	SDL_GPUSampler * m_postNearestSampler;
+	
+	SDL_GPUTexture * m_hdrTarget;
 	SDL_GPUTexture * m_colorTarget;
 	SDL_GPUTexture * m_depthTarget;
+	SDL_GPUTexture * m_aoTarget;
+	SDL_GPUTexture * m_aoBlurTemp;
+	SDL_GPUTexture * m_bloomNearA;
+	SDL_GPUTexture * m_bloomNearB;
+	SDL_GPUTexture * m_bloomWideA;
+	SDL_GPUTexture * m_bloomWideB;
 	u32 m_targetWidth;
 	u32 m_targetHeight;
+	u32 m_halfWidth;
+	u32 m_halfHeight;
+	u32 m_quarterWidth;
+	u32 m_quarterHeight;
 	
 	SDL_GPUTexture * m_dummyWhiteTex;
 	
@@ -274,6 +326,7 @@ private:
 	// Current logical state
 	glm::mat4x4 m_view;
 	glm::mat4x4 m_projection;
+	glm::mat4x4 m_sceneProjection;
 	Rect m_viewport;
 	Rect m_scissor;
 	Color m_fogColor;
@@ -283,6 +336,7 @@ private:
 	float m_maxAnisotropy;
 	float m_maxSupportedAnisotropy;
 	float m_gamma;
+	bool m_in3DScene;
 	bool m_hasRenderedOffscreen;
 	
 };

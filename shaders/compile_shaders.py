@@ -15,6 +15,12 @@ SHADERS = [
     ("arx_smy_vert", "arx_smy.vert", "vertex"),
     ("arx_smy3_vert", "arx_smy3.vert", "vertex"),
     ("arx_legacy_frag", "arx_legacy.frag", "fragment"),
+    ("arx_fullscreen_vert", "arx_fullscreen.vert", "vertex"),
+    ("arx_gtao_frag", "arx_gtao.frag", "fragment"),
+    ("arx_ao_blur_frag", "arx_ao_blur.frag", "fragment"),
+    ("arx_bloom_prefilter_frag", "arx_bloom_prefilter.frag", "fragment"),
+    ("arx_bloom_blur_frag", "arx_bloom_blur.frag", "fragment"),
+    ("arx_tonemap_frag", "arx_tonemap.frag", "fragment"),
 ]
 
 

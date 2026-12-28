@@ -1795,6 +1795,8 @@ void ArxGame::renderLevel() {
 	
 	ARX_PROFILE_FUNC();
 	
+	GRenderer->begin3DScene();
+	
 	// Clear screen & Z buffers
 	GRenderer->Clear(Renderer::ColorBuffer | Renderer::DepthBuffer, g_fogColor);
 	
@@ -1853,6 +1855,9 @@ void ArxGame::renderLevel() {
 	
 	// Manage Death visual & Launch menu...
 	ARX_PLAYER_Manage_Death();
+
+	// Resolve HDR 3D scene (GTAO, Bloom, ACES Filmic Tonemapping) before 2D HUD & text
+	GRenderer->end3DScene();
 
 	// INTERFACE
 	g_renderBatcher.clear();
