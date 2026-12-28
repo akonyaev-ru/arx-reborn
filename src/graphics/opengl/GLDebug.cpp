@@ -105,7 +105,11 @@ static void ARX_GLAPIENTRY callback(GLenum source, GLenum type, GLuint id,
 
 #endif
 
+static bool g_glContextActive = false;
+
 void initialize(const OpenGLInfo & gl) {
+	
+	g_glContextActive = true;
 	
 	if(mode() != Enabled) {
 		return;
@@ -228,7 +232,7 @@ static const char * getGLErrorString(GLenum error) {
 
 void endFrame() {
 	
-	if(g_mode != Enabled) {
+	if(!g_glContextActive || g_mode != Enabled) {
 		return;
 	}
 	
