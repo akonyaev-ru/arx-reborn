@@ -26,21 +26,30 @@
 
 #include "core/Application.h"
 #include "core/Config.h"
+#include "game/Camera.h"
 #include "graphics/sdlgpu/SDLGpuShaders.h"
 #include "gui/Credits.h"
 #include "io/log/Logger.h"
+#include "io/resource/PakReader.h"
 #include "platform/CrashHandler.h"
 #include "platform/ProgramOptions.h"
 #include "platform/profiler/Profiler.h"
+#include "scene/Light.h"
 #include "window/RenderWindow.h"
 
 static bool g_disablePostProcess = false;
+static bool g_logLoadedTextures = false;
 
 static void disablePostProcessOption() {
 	g_disablePostProcess = true;
 }
 
-ARX_PROGRAM_OPTION("no-postprocess", "", "Disable HDR/ACES/Bloom/GTAO post-processing", &disablePostProcessOption)
+static void logTexturesOption() {
+	g_logLoadedTextures = true;
+}
+
+ARX_PROGRAM_OPTION("no-postprocess", "", "Disable HDR/ACES/Bloom/GTAO/PBR post-processing", &disablePostProcessOption)
+ARX_PROGRAM_OPTION("log-textures", "", "Log 3D textures loaded by SDLGpuRenderer", &logTexturesOption)
 
 namespace {
 
@@ -241,7 +250,13 @@ private:
 SDLGpuTexture::SDLGpuTexture(SDLGpuRenderer * renderer)
 	: m_renderer(renderer)
 	, m_handle(nullptr)
+	, m_normalHandle(nullptr)
+	, m_ormHandle(nullptr)
 	, m_mipLevels(1)
+	, m_normalMipLevels(1)
+	, m_ormMipLevels(1)
+	, m_normalSize(0)
+	, m_ormSize(0)
 	, m_pendingUpload(false)
 { }
 
@@ -284,6 +299,68 @@ bool SDLGpuTexture::create() {
 	return true;
 }
 
+void SDLGpuTexture::loadPbrSidecarMaps() {
+	if(m_filename.empty() || !hasMipmaps() || !g_resources || !m_renderer || !m_renderer->getDevice()) {
+		return;
+	}
+	if(g_logLoadedTextures) {
+		LogInfo << "3D Texture: " << m_filename.string() << " (" << m_size.x << "x" << m_size.y << ")";
+	}
+	
+	std::string stem = m_filename.string();
+	size_t dot = stem.find_last_of('.');
+	if(dot != std::string::npos) {
+		stem.resize(dot);
+	}
+	
+	auto loadSidecar = [&](const char * suffix, SDL_GPUTexture * & outHandle, u32 & outMips,
+	                       Vec2i & outSize, std::vector<u8> & outStaging) {
+		res::path sidecarPath(stem + suffix);
+		if(!g_resources->getFile(sidecarPath)) {
+			return;
+		}
+		Image img;
+		if(!img.load(sidecarPath) || !img.isValid()) {
+			return;
+		}
+		u32 sw = u32(img.getWidth());
+		u32 sh = u32(img.getHeight());
+		if(sw == 0 || sh == 0) {
+			return;
+		}
+		u32 mips = computeMipLevels(sw, sh);
+		SDL_GPUTextureCreateInfo info = { };
+		info.type = SDL_GPU_TEXTURETYPE_2D;
+		info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+		info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+		if(mips > 1) {
+			info.usage |= SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+		}
+		info.width = sw;
+		info.height = sh;
+		info.layer_count_or_depth = 1;
+		info.num_levels = mips;
+		info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+		
+		SDL_GPUTexture * tex = SDL_CreateGPUTexture(m_renderer->getDevice(), &info);
+		if(!tex) {
+			return;
+		}
+		convertImageToRgba8(img, outStaging);
+		outHandle = tex;
+		outMips = mips;
+		outSize = Vec2i(int(sw), int(sh));
+		LogInfo << "Loaded PBR sidecar: " << sidecarPath.string() << " (" << sw << "x" << sh << ")";
+	};
+	
+	if(!m_normalHandle) {
+		loadSidecar("_normal.png", m_normalHandle, m_normalMipLevels, m_normalSize, m_normalStagingRgba);
+	}
+	if(!m_ormHandle) {
+		loadSidecar("_orm.png", m_ormHandle, m_ormMipLevels, m_ormSize, m_ormStagingRgba);
+	}
+}
+
 void SDLGpuTexture::upload() {
 	if(!m_handle) {
 		if(!create()) {
@@ -294,6 +371,7 @@ void SDLGpuTexture::upload() {
 		return;
 	}
 	convertImageToRgba8(m_image, m_stagingRgba);
+	loadPbrSidecarMaps();
 	if(!m_pendingUpload) {
 		m_pendingUpload = true;
 		m_renderer->queueTextureUpload(this);
@@ -303,10 +381,22 @@ void SDLGpuTexture::upload() {
 void SDLGpuTexture::destroy() {
 	m_pendingUpload = false;
 	releaseStagingRgba();
-	if(m_handle && m_renderer && m_renderer->getDevice()) {
-		SDL_ReleaseGPUTexture(m_renderer->getDevice(), m_handle);
-		m_handle = nullptr;
+	if(m_renderer && m_renderer->getDevice()) {
+		if(m_handle) {
+			SDL_ReleaseGPUTexture(m_renderer->getDevice(), m_handle);
+			m_handle = nullptr;
+		}
+		if(m_normalHandle) {
+			SDL_ReleaseGPUTexture(m_renderer->getDevice(), m_normalHandle);
+			m_normalHandle = nullptr;
+		}
+		if(m_ormHandle) {
+			SDL_ReleaseGPUTexture(m_renderer->getDevice(), m_ormHandle);
+			m_ormHandle = nullptr;
+		}
 	}
+	m_normalSize = Vec2i(0);
+	m_ormSize = Vec2i(0);
 }
 
 // ============================================================================
@@ -375,6 +465,9 @@ SDLGpuRenderer::SDLGpuRenderer(SDL_Window * window)
 	, m_quarterWidth(0)
 	, m_quarterHeight(0)
 	, m_dummyWhiteTex(nullptr)
+	, m_dummyFlatNormalTex(nullptr)
+	, m_dummyDefaultOrmTex(nullptr)
+	, m_lightUniforms{}
 	, m_vertexGpuBuf(nullptr)
 	, m_vertexTransferBuf(nullptr)
 	, m_vertexBufCapacity(0)
@@ -429,6 +522,14 @@ SDLGpuRenderer::~SDLGpuRenderer() {
 		if(m_dummyWhiteTex) {
 			SDL_ReleaseGPUTexture(m_device, m_dummyWhiteTex);
 			m_dummyWhiteTex = nullptr;
+		}
+		if(m_dummyFlatNormalTex) {
+			SDL_ReleaseGPUTexture(m_device, m_dummyFlatNormalTex);
+			m_dummyFlatNormalTex = nullptr;
+		}
+		if(m_dummyDefaultOrmTex) {
+			SDL_ReleaseGPUTexture(m_device, m_dummyDefaultOrmTex);
+			m_dummyDefaultOrmTex = nullptr;
 		}
 		if(m_vertexGpuBuf) {
 			SDL_ReleaseGPUBuffer(m_device, m_vertexGpuBuf);
@@ -564,7 +665,7 @@ void SDLGpuRenderer::createShaders() {
 	                      SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
 	m_fsLegacy = loadShader(arx_legacy_frag_spirv, sizeof(arx_legacy_frag_spirv),
 	                        arx_legacy_frag_msl, sizeof(arx_legacy_frag_msl) - 1,
-	                        SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1);
+	                        SDL_GPU_SHADERSTAGE_FRAGMENT, 5, 2);
 	
 	m_vsFullscreen = loadShader(arx_fullscreen_vert_spirv, sizeof(arx_fullscreen_vert_spirv),
 	                            arx_fullscreen_vert_msl, sizeof(arx_fullscreen_vert_msl) - 1,
@@ -648,29 +749,40 @@ void SDLGpuRenderer::createDummyTexture() {
 	texInfo.num_levels = 1;
 	texInfo.sample_count = SDL_GPU_SAMPLECOUNT_1;
 	m_dummyWhiteTex = SDL_CreateGPUTexture(m_device, &texInfo);
+	m_dummyFlatNormalTex = SDL_CreateGPUTexture(m_device, &texInfo);
+	m_dummyDefaultOrmTex = SDL_CreateGPUTexture(m_device, &texInfo);
 	
 	SDL_GPUTransferBufferCreateInfo tbInfo = { };
 	tbInfo.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-	tbInfo.size = 4;
+	tbInfo.size = 48;
 	SDL_GPUTransferBuffer * tb = SDL_CreateGPUTransferBuffer(m_device, &tbInfo);
-	void * ptr = SDL_MapGPUTransferBuffer(m_device, tb, false);
+	u8 * ptr = static_cast<u8 *>(SDL_MapGPUTransferBuffer(m_device, tb, false));
 	if(ptr) {
 		const u8 white[4] = { 255, 255, 255, 255 };
-		std::memcpy(ptr, white, 4);
+		const u8 flatNormal[4] = { 128, 128, 255, 255 };
+		const u8 defaultOrm[4] = { 255, 190, 0, 255 };
+		std::memcpy(ptr + 0, white, 4);
+		std::memcpy(ptr + 16, flatNormal, 4);
+		std::memcpy(ptr + 32, defaultOrm, 4);
 		SDL_UnmapGPUTransferBuffer(m_device, tb);
 	}
 	
 	SDL_GPUCommandBuffer * cmd = SDL_AcquireGPUCommandBuffer(m_device);
 	SDL_GPUCopyPass * copy = SDL_BeginGPUCopyPass(cmd);
-	SDL_GPUTextureTransferInfo src = { };
-	src.transfer_buffer = tb;
-	src.offset = 0;
-	SDL_GPUTextureRegion dst = { };
-	dst.texture = m_dummyWhiteTex;
-	dst.w = 1;
-	dst.h = 1;
-	dst.d = 1;
-	SDL_UploadToGPUTexture(copy, &src, &dst, false);
+	auto upload1x1 = [&](SDL_GPUTexture * dstTex, u32 offset) {
+		SDL_GPUTextureTransferInfo src = { };
+		src.transfer_buffer = tb;
+		src.offset = offset;
+		SDL_GPUTextureRegion dst = { };
+		dst.texture = dstTex;
+		dst.w = 1;
+		dst.h = 1;
+		dst.d = 1;
+		SDL_UploadToGPUTexture(copy, &src, &dst, false);
+	};
+	upload1x1(m_dummyWhiteTex, 0);
+	upload1x1(m_dummyFlatNormalTex, 16);
+	upload1x1(m_dummyDefaultOrmTex, 32);
 	SDL_EndGPUCopyPass(copy);
 	SDL_SubmitGPUCommandBuffer(cmd);
 	SDL_ReleaseGPUTransferBuffer(m_device, tb);
@@ -733,8 +845,8 @@ void SDLGpuRenderer::ensureRenderTargets(u32 width, u32 height) {
 		info.type = SDL_GPU_TEXTURETYPE_2D;
 		info.format = fmt;
 		info.usage = usage;
-		info.width = std::max(1u, w);
-		info.height = std::max(1u, h);
+		info.width = std::max<u32>(u32(1), w);
+		info.height = std::max<u32>(u32(1), h);
 		info.layer_count_or_depth = 1;
 		info.num_levels = 1;
 		info.sample_count = SDL_GPU_SAMPLECOUNT_1;
@@ -750,10 +862,10 @@ void SDLGpuRenderer::ensureRenderTargets(u32 width, u32 height) {
 	m_colorTarget = makeTex(width, height, m_colorFormat, colorUsage);
 	m_depthTarget = makeTex(width, height, m_depthFormat, depthUsage);
 	
-	m_halfWidth = std::max(1u, width / 2u);
-	m_halfHeight = std::max(1u, height / 2u);
-	m_quarterWidth = std::max(1u, width / 4u);
-	m_quarterHeight = std::max(1u, height / 4u);
+	m_halfWidth = std::max<u32>(u32(1), width / u32(2));
+	m_halfHeight = std::max<u32>(u32(1), height / u32(2));
+	m_quarterWidth = std::max<u32>(u32(1), width / u32(4));
+	m_quarterHeight = std::max<u32>(u32(1), height / u32(4));
 	
 	if(m_postProcessEnabled) {
 		m_hdrTarget = makeTex(width, height, m_hdrFormat, colorUsage);
@@ -800,7 +912,7 @@ void SDLGpuRenderer::releaseRenderTargets() {
 
 void SDLGpuRenderer::ensureGpuBuffers(u32 vertexBytes, u32 indexBytes) {
 	if(vertexBytes > m_vertexBufCapacity) {
-		u32 newCap = std::max(vertexBytes, std::max(m_vertexBufCapacity * 2u, u32(4 * 1024 * 1024)));
+		u32 newCap = std::max<u32>(vertexBytes, std::max<u32>(m_vertexBufCapacity * u32(2), u32(4 * 1024 * 1024)));
 		if(m_vertexGpuBuf) SDL_ReleaseGPUBuffer(m_device, m_vertexGpuBuf);
 		if(m_vertexTransferBuf) SDL_ReleaseGPUTransferBuffer(m_device, m_vertexTransferBuf);
 		
@@ -816,7 +928,7 @@ void SDLGpuRenderer::ensureGpuBuffers(u32 vertexBytes, u32 indexBytes) {
 		m_vertexBufCapacity = newCap;
 	}
 	if(indexBytes > m_indexBufCapacity) {
-		u32 newCap = std::max(indexBytes, std::max(m_indexBufCapacity * 2u, u32(1 * 1024 * 1024)));
+		u32 newCap = std::max<u32>(indexBytes, std::max<u32>(m_indexBufCapacity * u32(2), u32(1 * 1024 * 1024)));
 		if(m_indexGpuBuf) SDL_ReleaseGPUBuffer(m_device, m_indexGpuBuf);
 		if(m_indexTransferBuf) SDL_ReleaseGPUTransferBuffer(m_device, m_indexTransferBuf);
 		
@@ -1145,6 +1257,7 @@ void SDLGpuRenderer::recordDraw(VertexLayout layout, Primitive primitive, const 
 	float vh = float(std::max<int>(1, int(m_viewport.height())));
 	cmd.vsUniforms.viewProj = m_projection * m_view;
 	cmd.vsUniforms.view = m_view;
+	cmd.vsUniforms.invViewProj = glm::inverse(cmd.vsUniforms.viewProj);
 	cmd.vsUniforms.viewportScale = glm::vec4(2.f / vw, -2.f / vh, -1.f + 1.f / vw, 1.f - 1.f / vh);
 	
 	// Capture fragment uniforms & resolve alpha cutout / blend overrides matching OpenGLRenderer
@@ -1184,6 +1297,14 @@ void SDLGpuRenderer::recordDraw(VertexLayout layout, Primitive primitive, const 
 				cmd.textures[i] = tex;
 				if(tex->isIntensity()) {
 					intensityMask |= (1u << i);
+				}
+				if(i == 0) {
+					if(tex->hasNormalMap()) {
+						intensityMask |= 8u;
+					}
+					if(tex->hasOrmMap()) {
+						intensityMask |= 16u;
+					}
 				}
 			} else {
 				// No texture bound on this stage — disable it (matches GLTextureStage behavior)
@@ -1343,9 +1464,19 @@ void SDLGpuRenderer::flushPendingTextureUploads(SDL_GPUCommandBuffer * cmdBuf) {
 	
 	size_t totalBytes = 0;
 	for(SDLGpuTexture * tex : m_pendingTextureUploads) {
-		if(tex && tex->isPendingUpload() && tex->getHandle() && !tex->getStagingRgba().empty()) {
-			totalBytes = (totalBytes + 15u) & ~size_t(15u);
-			totalBytes += tex->getStagingRgba().size();
+		if(tex && tex->isPendingUpload()) {
+			if(tex->getHandle() && !tex->getStagingRgba().empty()) {
+				totalBytes = (totalBytes + 15u) & ~size_t(15u);
+				totalBytes += tex->getStagingRgba().size();
+			}
+			if(tex->getNormalHandle() && !tex->getNormalStagingRgba().empty()) {
+				totalBytes = (totalBytes + 15u) & ~size_t(15u);
+				totalBytes += tex->getNormalStagingRgba().size();
+			}
+			if(tex->getOrmHandle() && !tex->getOrmStagingRgba().empty()) {
+				totalBytes = (totalBytes + 15u) & ~size_t(15u);
+				totalBytes += tex->getOrmStagingRgba().size();
+			}
 		}
 	}
 	if(totalBytes == 0) {
@@ -1365,20 +1496,32 @@ void SDLGpuRenderer::flushPendingTextureUploads(SDL_GPUCommandBuffer * cmdBuf) {
 	
 	u8 * mapped = static_cast<u8 *>(SDL_MapGPUTransferBuffer(m_device, tb, false));
 	struct UploadEntry {
-		SDLGpuTexture * tex;
+		SDL_GPUTexture * handle;
+		u32 w;
+		u32 h;
+		u32 mipLevels;
 		u32 offset;
 	};
 	std::vector<UploadEntry> uploads;
-	uploads.reserve(m_pendingTextureUploads.size());
+	uploads.reserve(m_pendingTextureUploads.size() * 2);
 	
 	size_t cursor = 0;
-	for(SDLGpuTexture * tex : m_pendingTextureUploads) {
-		if(tex && tex->isPendingUpload() && tex->getHandle() && !tex->getStagingRgba().empty()) {
+	auto stageOne = [&](SDL_GPUTexture * handle, u32 w, u32 h, u32 mips, const std::vector<u8> & rgba) {
+		if(handle && !rgba.empty() && w > 0 && h > 0) {
 			cursor = (cursor + 15u) & ~size_t(15u);
-			const auto & rgba = tex->getStagingRgba();
 			std::memcpy(mapped + cursor, rgba.data(), rgba.size());
-			uploads.push_back({ tex, u32(cursor) });
+			uploads.push_back({ handle, w, h, mips, u32(cursor) });
 			cursor += rgba.size();
+		}
+	};
+	for(SDLGpuTexture * tex : m_pendingTextureUploads) {
+		if(tex && tex->isPendingUpload()) {
+			stageOne(tex->getHandle(), u32(tex->getStoredSize().x), u32(tex->getStoredSize().y),
+			         tex->getMipLevels(), tex->getStagingRgba());
+			stageOne(tex->getNormalHandle(), u32(tex->getNormalSize().x), u32(tex->getNormalSize().y),
+			         tex->getNormalMipLevels(), tex->getNormalStagingRgba());
+			stageOne(tex->getOrmHandle(), u32(tex->getOrmSize().x), u32(tex->getOrmSize().y),
+			         tex->getOrmMipLevels(), tex->getOrmStagingRgba());
 		}
 	}
 	SDL_UnmapGPUTransferBuffer(m_device, tb);
@@ -1389,24 +1532,93 @@ void SDLGpuRenderer::flushPendingTextureUploads(SDL_GPUCommandBuffer * cmdBuf) {
 		src.transfer_buffer = tb;
 		src.offset = e.offset;
 		SDL_GPUTextureRegion dst = { };
-		dst.texture = e.tex->getHandle();
-		dst.w = u32(e.tex->getStoredSize().x);
-		dst.h = u32(e.tex->getStoredSize().y);
+		dst.texture = e.handle;
+		dst.w = e.w;
+		dst.h = e.h;
 		dst.d = 1;
 		SDL_UploadToGPUTexture(copyPass, &src, &dst, false);
 	}
 	SDL_EndGPUCopyPass(copyPass);
 	
 	for(const UploadEntry & e : uploads) {
-		if(e.tex->getMipLevels() > 1) {
-			SDL_GenerateMipmapsForGPUTexture(cmdBuf, e.tex->getHandle());
+		if(e.mipLevels > 1) {
+			SDL_GenerateMipmapsForGPUTexture(cmdBuf, e.handle);
 		}
-		e.tex->clearPendingUpload();
-		e.tex->releaseStagingRgba();
+	}
+	for(SDLGpuTexture * tex : m_pendingTextureUploads) {
+		if(tex) {
+			tex->clearPendingUpload();
+			tex->releaseStagingRgba();
+		}
 	}
 	
 	SDL_ReleaseGPUTransferBuffer(m_device, tb);
 	m_pendingTextureUploads.clear();
+}
+
+void SDLGpuRenderer::gatherSceneLights() {
+	m_lightUniforms = { };
+	Vec3f camPos = g_camera ? g_camera->m_pos : Vec3f(0.f);
+	m_lightUniforms.cameraPosAndCount = glm::vec4(camPos.x, camPos.y, camPos.z, 0.f);
+	m_lightUniforms.pbrParams = glm::vec4(m_postProcessEnabled ? 1.f : 0.f, 1.15f, 1.35f, 0.f);
+	if(!m_postProcessEnabled) {
+		return;
+	}
+	
+	struct Cand {
+		const EERIE_LIGHT * light;
+		float score;
+	};
+	std::vector<Cand> cands;
+	cands.reserve(64);
+	
+	auto consider = [&](const EERIE_LIGHT * l) {
+		if(!l || !l->m_exists || (l->extras & EXTRAS_OFF)) {
+			return;
+		}
+		if((l->extras & EXTRAS_EXTINGUISHABLE) && !l->m_ignitionStatus) {
+			return;
+		}
+		if(l->fallend <= 1.f || l->intensity <= 0.01f) {
+			return;
+		}
+		Vec3f d = l->pos - camPos;
+		float dist2 = glm::dot(d, d);
+		float r = l->fallend + 650.f;
+		if(dist2 > r * r) {
+			return;
+		}
+		float score = dist2 / std::max(l->fallend * l->fallend, 100.f);
+		cands.push_back({ l, score });
+	};
+	
+	for(size_t i = 0; i < g_culledDynamicLightsCount; i++) {
+		consider(g_culledDynamicLights[i]);
+	}
+	for(const EERIE_LIGHT & sl : g_staticLights) {
+		consider(&sl);
+	}
+	
+	if(cands.size() > 16) {
+		std::nth_element(cands.begin(), cands.begin() + 16, cands.end(),
+		                 [](const Cand & a, const Cand & b) { return a.score < b.score; });
+		cands.resize(16);
+	}
+	
+	u32 count = 0;
+	for(const Cand & c : cands) {
+		const EERIE_LIGHT * l = c.light;
+		// Linearize light color so orange torchlight and blue magic speculars match HDR pipeline
+		glm::vec3 col(
+			std::pow(std::max(0.f, l->rgb.r), 2.2f),
+			std::pow(std::max(0.f, l->rgb.g), 2.2f),
+			std::pow(std::max(0.f, l->rgb.b), 2.2f)
+		);
+		m_lightUniforms.lights[count].posRadius = glm::vec4(l->pos.x, l->pos.y, l->pos.z, l->fallend);
+		m_lightUniforms.lights[count].colorInt = glm::vec4(col.r, col.g, col.b, l->intensity);
+		count++;
+	}
+	m_lightUniforms.cameraPosAndCount.w = float(count);
 }
 
 void SDLGpuRenderer::runPostProcess(SDL_GPUCommandBuffer * cmdBuf, u32 width, u32 height) {
@@ -1524,6 +1736,7 @@ void SDLGpuRenderer::flushFrameToOffscreen(SDL_GPUCommandBuffer * cmdBuf, u32 wi
 	
 	// 1. Copy pass: upload all pending textures + frame vertex/index buffers
 	flushPendingTextureUploads(cmdBuf);
+	gatherSceneLights();
 	
 	u32 vBytes = u32(m_frameVertexData.size());
 	u32 iBytes = u32(m_frameIndexData.size() * sizeof(u32));
@@ -1664,8 +1877,10 @@ void SDLGpuRenderer::flushFrameToOffscreen(SDL_GPUCommandBuffer * cmdBuf, u32 wi
 			
 			SDL_PushGPUVertexUniformData(cmdBuf, 0, &d.vsUniforms, sizeof(VsUniforms));
 			SDL_PushGPUFragmentUniformData(cmdBuf, 0, &d.fsUniforms, sizeof(FsUniforms));
+			SDL_PushGPUFragmentUniformData(cmdBuf, 1, &m_lightUniforms, sizeof(LightUniforms));
 			
-			SDL_GPUTextureSamplerBinding bindings[3];
+			SDL_GPUTextureSamplerBinding bindings[5];
+			SDL_GPUSampler * smp0 = nullptr;
 			for(int s = 0; s < 3; s++) {
 				SDL_GPUTexture * texHandle = (d.textures[s] && d.textures[s]->getHandle())
 				                             ? d.textures[s]->getHandle()
@@ -1676,9 +1891,20 @@ void SDLGpuRenderer::flushFrameToOffscreen(SDL_GPUCommandBuffer * cmdBuf, u32 wi
 				                       : getOrCreateSampler(0, TextureStage::WrapRepeat,
 				                                            TextureStage::FilterLinear,
 				                                            TextureStage::FilterLinear, false, 0.f);
+				if(s == 0) {
+					smp0 = smp;
+				}
 				bindings[s] = { texHandle, smp };
 			}
-			SDL_BindGPUFragmentSamplers(pass, 0, bindings, 3);
+			SDL_GPUTexture * normalHandle = (d.textures[0] && d.textures[0]->getNormalHandle())
+			                                ? d.textures[0]->getNormalHandle()
+			                                : m_dummyFlatNormalTex;
+			SDL_GPUTexture * ormHandle = (d.textures[0] && d.textures[0]->getOrmHandle())
+			                             ? d.textures[0]->getOrmHandle()
+			                             : m_dummyDefaultOrmTex;
+			bindings[3] = { normalHandle, smp0 };
+			bindings[4] = { ormHandle, smp0 };
+			SDL_BindGPUFragmentSamplers(pass, 0, bindings, 5);
 			
 			SDL_GPUBufferBinding vb = { m_vertexGpuBuf, d.vertexByteOffset };
 			SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);

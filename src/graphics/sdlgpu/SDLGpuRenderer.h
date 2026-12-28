@@ -50,19 +50,46 @@ public:
 	void destroy() override;
 	
 	SDL_GPUTexture * getHandle() const { return m_handle; }
+	SDL_GPUTexture * getNormalHandle() const { return m_normalHandle; }
+	SDL_GPUTexture * getOrmHandle() const { return m_ormHandle; }
+	bool hasNormalMap() const { return m_normalHandle != nullptr; }
+	bool hasOrmMap() const { return m_ormHandle != nullptr; }
 	u32 getMipLevels() const { return m_mipLevels; }
+	u32 getNormalMipLevels() const { return m_normalMipLevels; }
+	u32 getOrmMipLevels() const { return m_ormMipLevels; }
+	Vec2i getNormalSize() const { return m_normalSize; }
+	Vec2i getOrmSize() const { return m_ormSize; }
 	bool isPendingUpload() const { return m_pendingUpload; }
 	void clearPendingUpload() { m_pendingUpload = false; }
 	const std::vector<u8> & getStagingRgba() const { return m_stagingRgba; }
-	void releaseStagingRgba() { m_stagingRgba.clear(); m_stagingRgba.shrink_to_fit(); }
+	const std::vector<u8> & getNormalStagingRgba() const { return m_normalStagingRgba; }
+	const std::vector<u8> & getOrmStagingRgba() const { return m_ormStagingRgba; }
+	void releaseStagingRgba() {
+		m_stagingRgba.clear();
+		m_stagingRgba.shrink_to_fit();
+		m_normalStagingRgba.clear();
+		m_normalStagingRgba.shrink_to_fit();
+		m_ormStagingRgba.clear();
+		m_ormStagingRgba.shrink_to_fit();
+	}
 	
 private:
 	
+	void loadPbrSidecarMaps();
+	
 	SDLGpuRenderer * m_renderer;
 	SDL_GPUTexture * m_handle;
+	SDL_GPUTexture * m_normalHandle;
+	SDL_GPUTexture * m_ormHandle;
 	u32 m_mipLevels;
+	u32 m_normalMipLevels;
+	u32 m_ormMipLevels;
+	Vec2i m_normalSize;
+	Vec2i m_ormSize;
 	bool m_pendingUpload;
 	std::vector<u8> m_stagingRgba;
+	std::vector<u8> m_normalStagingRgba;
+	std::vector<u8> m_ormStagingRgba;
 	
 };
 
@@ -174,6 +201,7 @@ private:
 	struct alignas(16) VsUniforms {
 		glm::mat4 viewProj;
 		glm::mat4 view;
+		glm::mat4 invViewProj;
 		glm::vec4 viewportScale;
 	};
 	
@@ -182,6 +210,17 @@ private:
 		glm::vec4 fogParams;
 		glm::uvec4 stageColorOps;
 		glm::uvec4 stageAlphaOps;
+	};
+	
+	struct alignas(16) GpuLight {
+		glm::vec4 posRadius;
+		glm::vec4 colorInt;
+	};
+	
+	struct alignas(16) LightUniforms {
+		glm::vec4 cameraPosAndCount;
+		glm::vec4 pbrParams;
+		GpuLight lights[16];
 	};
 	
 	struct alignas(16) GtaoUniforms {
@@ -243,6 +282,7 @@ private:
 	void ensureRenderTargets(u32 width, u32 height);
 	void releaseRenderTargets();
 	void ensureGpuBuffers(u32 vertexBytes, u32 indexBytes);
+	void gatherSceneLights();
 	void runPostProcess(SDL_GPUCommandBuffer * cmdBuf, u32 width, u32 height);
 	void flushFrameToOffscreen(SDL_GPUCommandBuffer * cmdBuf, u32 width, u32 height);
 	void flushPendingTextureUploads(SDL_GPUCommandBuffer * cmdBuf);
@@ -301,6 +341,10 @@ private:
 	u32 m_quarterHeight;
 	
 	SDL_GPUTexture * m_dummyWhiteTex;
+	SDL_GPUTexture * m_dummyFlatNormalTex;
+	SDL_GPUTexture * m_dummyDefaultOrmTex;
+	
+	LightUniforms m_lightUniforms;
 	
 	SDL_GPUBuffer * m_vertexGpuBuf;
 	SDL_GPUTransferBuffer * m_vertexTransferBuf;
