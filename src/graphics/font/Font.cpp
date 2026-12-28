@@ -60,8 +60,8 @@ Font::Font(res::path file, unsigned size, unsigned weight, FT_Face face, bool pr
 	// FreeType default is 72dpi
 	FT_Set_Char_Size(m_size->face, 0, m_info.size * 64, 64, 64);
 	
-	// TODO Compute optimal size using m_FTFace->bbox
-	const unsigned int TEXTURE_SIZE = 512;
+	// 2048x2048 A8 atlas holds full Retina HiDPI Latin + Cyrillic glyph sets in a single page
+	const unsigned int TEXTURE_SIZE = 2048;
 	
 	// Insert all the glyphs into texture pages
 	m_textures = std::make_unique<PackedTexture>(TEXTURE_SIZE, Image::Format_A8);

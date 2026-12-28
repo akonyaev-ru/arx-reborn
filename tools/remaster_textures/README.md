@@ -1,10 +1,10 @@
-# Arx Reborn — Full-Game 3D Texture AI-PBR Pipeline (`tools/remaster_textures/`)
+# Arx Reborn — Full-Game 3D & 2D AI-PBR Remaster Pipeline (`tools/remaster_textures/`)
 
-Reproducible local batch tool that upgrades all `~2,400` 3D world, prop, weapon, and character textures from a player's own legal *Arx Fatalis* `.pak` archives (`data.pak`, `data2.pak`) into `mods/remaster/` without modifying the original game directory or shipping copyrighted assets in Git.
+Reproducible local batch tools that upgrade **100% of all 3D and 2D textures** (`3,312` source images → `8,024` remastered PNG assets) from a player's own legal *Arx Fatalis* `.pak` archives (`data.pak`, `data2.pak`, `LOC_default.pak`, `LOC.pak`) into `mods/remaster/` without modifying the original game directory or shipping copyrighted assets in Git.
 
-## What It Generates
+## 1. 3D World, Props, Weapons & Characters (`remaster_all.py` — `2,391` textures → `7,103` PBR maps)
 
-For every 3D texture under `graph/obj3d/textures/` (excluding 2D HUD/UI `graph/interface/`, `refinement/`, and additive spell FX sprites `(fx)_*`, `[sfx]_*`, `[dust]_*`):
+For every 3D texture under `graph/obj3d/textures/` (excluding 2D HUD/UI `graph/interface/`, `refinement/`, and additive spell FX sprites `(fx)_*`, `[sfx]_*`, `[dust]_*`, `spells/*`):
 
 1. **`<name>.png` (4× Deblocked sRGB Albedo):**
    - Upscaled 4× (`64×64 → 256×256`, `128×128 → 512×512`, `256×256 → 1024×1024`) via **CC0 `4x-PBRify_RPLKSRd_V3`** (`PLKSR` game-texture deblocking network) with low-frequency wavelet color preservation so Arkane Studios' original palette never shifts.
@@ -18,16 +18,32 @@ For every 3D texture under `graph/obj3d/textures/` (excluding 2D HUD/UI `graph/i
    - `B`: Metallic factor (`0.74–0.88` on clean iron/steel/gold/mithril reduced inside dark rust crevices; `0.0` on all dielectrics).
    - Skipped automatically for animated `[water]` and `[lava]` surfaces where `arx_legacy.frag` evaluates live 4-octave ripples, Fresnel reflections, and HDR magma emission.
 
+## 2. 2D HUD, Inventory Icons, Spellbook, Menus, Minimaps, Particles & `.cin` Cutscenes (`remaster_ui_fx.py` — `921` textures)
+
+Upgrades all remaining 2D and FX assets (`<name>.png` without `_normal`/`_orm` sidecars; the C++ engine automatically decouples logical UI layout dimensions `m_size` from 4× GPU textures via `Image::loadDimensions` and renders `.cin` frames as single seamless GPU textures):
+
+1. **Menus, HUD, Cursors, Spellbook & Character Sheet (`graph/interface/**`, `misc/`):** 4× deblocked parchment, leather frames, rune tabs, and crisp `#000000` color-keyed RGBA cutouts (respecting exact `TextureContainer::NoColorKey` opaque paths).
+2. **All Inventory Item & Equipment Icons (`graph/obj3d/interactive/**/*[icon].bmp`):** `32×32 → 128×128` / `64×64 → 256×256` RGBA item icons paired with 4× Retina selection halos (`TextureContainer::CreateHalo`).
+3. **All 25 Level Loading Screens & Dungeon Minimaps (`graph/levels/level*/{loading,map}.*`):** 4× opaque illustrations and parchment maps with exact logical pin coordinates in `MiniMap`.
+4. **Additive Fire, Torch, Spell & Blood Particle Sprites (`graph/particles/**`, `graph/obj3d/textures/{(fx)_*,[sfx]_*,[dust]_*,spells/*}`):** 4× sprites with smooth black-floor clamping so additive HDR Bloom (`BlendOne, BlendOne`) never draws rectangular boxes around flames or magic flares.
+5. **All 30 Story `.cin` Cutscene Illustrations (`graph/interface/illustrations/illust/*.tga`):** 4× neural upscale capped to `<= 8192 px` for seamless single-texture GPU playback (fixing `sylib_arbre.tga`'s dummy zero alpha channel and eliminating 1998 Voodoo2 `256×256` tile seams).
+
 ## Usage
 
 1. Download the CC0 `PBRify_Remix v1.7.2` + `4x-PBRify_RPLKSRd_V3.pth` weights from [Kim2091/PBRify_Remix](https://github.com/Kim2091/PBRify_Remix/releases) and [Kim2091/Kim2091-Models](https://github.com/Kim2091/Kim2091-Models/releases).
 2. Install Python 3.11+ dependencies (`torch` with Apple `mps` or NVIDIA `cuda`, `spandrel`, `pillow`, `numpy`, `scipy`).
-3. Run from the repository root:
+3. Run both scripts from the repository root:
 
 ```bash
+# 1. All 2,391 3D world, prop, weapon & NPC textures -> 7,103 PBR maps
 python3 tools/remaster_textures/remaster_all.py \
+  --steam-dir="/path/to/Arx Fatalis" \
+  --models-dir="/path/to/pbrify-models"
+
+# 2. All 921 2D HUD, inventory icons, spellbook, particles, maps & .cin illustrations
+python3 tools/remaster_textures/remaster_ui_fx.py \
   --steam-dir="/path/to/Arx Fatalis" \
   --models-dir="/path/to/pbrify-models"
 ```
 
-`scripts/run-dev.sh` automatically mounts `mods/remaster/` above `data.pak` / `data2.pak` when present. Re-runs resume incrementally via `mods/remaster/remaster_manifest.json`.
+`scripts/run-dev.sh` automatically mounts `mods/remaster/` above `data.pak` / `data2.pak` when present. Re-runs resume incrementally via `mods/remaster/remaster_manifest.json` and `mods/remaster/remaster_ui_manifest.json`.

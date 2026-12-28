@@ -73,8 +73,9 @@ std::unique_ptr<CinematicBitmap> CreateCinematicBitmap(const res::path & path, i
 	LogDebug("loading cinematic texture " << path);
 	
 	res::path filename = path;
-	bool foundPath = g_resources->getFile(filename.set_ext(".bmp")) != nullptr;
-	foundPath = foundPath || g_resources->getFile(filename.set_ext("tga"));
+	const bool foundPng = g_resources->getFile(filename.set_ext(".png")) != nullptr;
+	bool foundPath = foundPng || g_resources->getFile(filename.set_ext(".bmp")) != nullptr;
+	foundPath = foundPath || g_resources->getFile(filename.set_ext("tga")) != nullptr;
 	if(!foundPath) {
 		LogError << path << " not found";
 		return { };
@@ -83,9 +84,29 @@ std::unique_ptr<CinematicBitmap> CreateCinematicBitmap(const res::path & path, i
 	std::unique_ptr<CinematicBitmap> bi = std::make_unique<CinematicBitmap>();
 	
 	Image cinematicImage;
-	cinematicImage.load(filename);
+	if(!cinematicImage.load(filename) || !cinematicImage.isValid()) {
+		LogError << "Failed to decode cinematic texture " << filename;
+		return { };
+	}
 	
-	Vec2i size = Vec2i(cinematicImage.getWidth(), cinematicImage.getHeight());
+	const Vec2i imgSize = Vec2i(s32(cinematicImage.getWidth()), s32(cinematicImage.getHeight()));
+	Vec2i size = imgSize;
+	if(foundPng) {
+		// Keep logical .cin keyframe dimensions identical to original .bmp/.tga while sampling 2x-4x HD PNG
+		res::path basePath = path;
+		const char * const origExts[] = { ".bmp", ".tga" };
+		for(const char * ext : origExts) {
+			basePath.set_ext(ext);
+			if(g_resources->getFile(basePath)) {
+				size_t origW = 0, origH = 0;
+				if(Image::loadDimensions(basePath, origW, origH) && origW > 0 && origH > 0) {
+					size = Vec2i(s32(origW), s32(origH));
+				}
+				break;
+			}
+		}
+	}
+	
 	Vec2i nb = size / cinMaxSize;
 	
 	if(size.x % cinMaxSize.x)
@@ -98,6 +119,17 @@ std::unique_ptr<CinematicBitmap> CreateCinematicBitmap(const res::path & path, i
 	bi->m_count = nb;
 	
 	bi->grid.AllocGrille(bi->m_count, Vec2f(bi->m_size), Vec2f(((bi->m_size.x > cinMaxSize.x) ? cinMaxSize.x : bi->m_size.x), ((bi->m_size.y > cinMaxSize.y) ? cinMaxSize.y : bi->m_size.y)), scale);
+
+	// Modern SDL_GPU single-texture path: eliminates legacy 256x256 Voodoo2 tile border seams
+	// while keeping the exact (nb * scale + 1) vertex grid required by FX_DreamPrecalc!
+	const size_t maxSingleTex = std::min<size_t>(GRenderer ? GRenderer->getMaxTextureSize() : 2048, 8192);
+	if(size_t(imgSize.x) <= maxSingleTex && size_t(imgSize.y) <= maxSingleTex) {
+		Texture * tex = GRenderer->createTexture();
+		tex->create(cinematicImage, 0);
+		bi->grid.AddFullTextureUVs(bi->m_size, imgSize, bi->m_count * scale, tex);
+		bi->grid.m_scale = scale;
+		return bi;
+	}
 
 	int h = bi->m_size.y;
 
@@ -116,17 +148,26 @@ std::unique_ptr<CinematicBitmap> CreateCinematicBitmap(const res::path & path, i
 		while(nbxx) {
 			int w2 = (w - cinMaxSize.x) < 0 ? w : cinMaxSize.x;
 
+			const int logX = bi->m_size.x - w;
+			const int logY = bi->m_size.y - h;
+			const int srcX0 = (logX * imgSize.x) / std::max(1, bi->m_size.x);
+			const int srcY0 = (logY * imgSize.y) / std::max(1, bi->m_size.y);
+			const int srcX1 = ((logX + w2) * imgSize.x) / std::max(1, bi->m_size.x);
+			const int srcY1 = ((logY + h2) * imgSize.y) / std::max(1, bi->m_size.y);
+			const size_t tileW = size_t(std::max(1, srcX1 - srcX0));
+			const size_t tileH = size_t(std::max(1, srcY1 - srcY0));
+
 			Texture * tex = GRenderer->createTexture();
-			tex->create(size_t(w2), size_t(h2), cinematicImage.getFormat());
+			tex->create(tileW, tileH, cinematicImage.getFormat());
 			tex->getImage().copy(cinematicImage, 0, 0,
-			                     size_t(bi->m_size.x - w), size_t(bi->m_size.y - h), size_t(w2), size_t(h2));
+			                     size_t(srcX0), size_t(srcY0), tileW, tileH);
 			tex->upload();
 			
 			{
 			Vec2i depc = Vec2i((bi->m_count.x - nbxx) * scale, (bi->m_count.y - nb.y) * scale);
 			Vec2i tc = Vec2i(scale, scale);
-			Vec2i bitmappos = Vec2i(bi->m_size.x - w, bi->m_size.y - h);
-			Vec2i bitmapw = Vec2i(w2, h2);
+			Vec2i bitmappos = Vec2i(logX, logY);
+			Vec2i bitmapw = Vec2i(int(tileW), int(tileH));
 			
 			bi->grid.AddQuadUVs(depc, tc, bitmappos, bitmapw, tex);
 			}
@@ -277,6 +318,39 @@ void CinematicGrid::AddQuadUVs(Vec2i depc, Vec2i tc, Vec2i bitmappos, Vec2i bitm
 		}
 
 		depc.y++;
+	}
+}
+
+void CinematicGrid::AddFullTextureUVs(Vec2i logicalSize, Vec2i imgSize, Vec2i totalCells, Texture * tex) {
+	
+	size_t matIdx = AddMaterial(tex);
+	m_mats[matIdx].bitmapdep = Vec2i(0);
+	m_mats[matIdx].bitmap = imgSize;
+	m_mats[matIdx].nbvertexs = (totalCells.x + 1) * (totalCells.y + 1);
+	
+	const Vec2f halfLogical = Vec2f(logicalSize) * 0.5f;
+	const Vec2f invLogical = Vec2f(1.f / std::max(1.f, float(logicalSize.x)),
+	                               1.f / std::max(1.f, float(logicalSize.y)));
+	const Vec2f storedScale = Vec2f(imgSize) / Vec2f(tex->getStoredSize());
+	
+	for(int cy = 0; cy <= totalCells.y; cy++) {
+		for(int cx = 0; cx <= totalCells.x; cx++) {
+			int i0, i1, i2, i3;
+			GetIndNumCube(cx, cy, &i0, &i1, &i2, &i3);
+			const Vec2f & vpos = m_vertexs[size_t(i0)];
+			C_UV cuv;
+			cuv.indvertex = i0;
+			cuv.uv = glm::clamp((vpos + halfLogical) * invLogical, Vec2f(0.f), Vec2f(1.f)) * storedScale;
+			m_uvs.push_back(cuv);
+		}
+	}
+	for(int cy = 0; cy < totalCells.y; cy++) {
+		for(int cx = 0; cx < totalCells.x; cx++) {
+			int i0, i1, i2, i3;
+			GetIndNumCube(cx, cy, &i0, &i1, &i2, &i3);
+			AddPoly(matIdx, i0, i1, i2);
+			AddPoly(matIdx, i1, i2, i3);
+		}
 	}
 }
 

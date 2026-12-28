@@ -97,6 +97,25 @@ bool Image::load(const res::path & filename) {
 	return load(buffer.data(), buffer.size(), filename.string().c_str());
 }
 
+bool Image::loadDimensions(const res::path & filename, size_t & outWidth, size_t & outHeight) {
+	
+	std::string buffer = g_resources->read(filename);
+	if(buffer.empty() || buffer.size() > size_t(std::numeric_limits<int>::max())) {
+		return false;
+	}
+	
+	int width = 0, height = 0, bpp = 0, fmt = 0;
+	const stbi::stbi_uc * raw = reinterpret_cast<const stbi::stbi_uc *>(buffer.data());
+	if(!stbi::stbi_info_from_memory(raw, int(buffer.size()), &width, &height, &bpp, &fmt)
+	   || width <= 0 || height <= 0) {
+		return false;
+	}
+	
+	outWidth = size_t(width);
+	outHeight = size_t(height);
+	return true;
+}
+
 bool Image::load(const char * data, size_t size, const char * file) {
 	
 	if(!data) {

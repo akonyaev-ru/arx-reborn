@@ -244,8 +244,14 @@ void begin(Status status) {
 		endFrame();
 	}
 	
-	if(g_timeLimit != PlatformDuration::max() && isNormalFrame(g_currentStatus)
-	   && g_results[0].m_totalTime + g_current.m_totalTime >= g_timeLimit) {
+	PlatformDuration activeElapsed = PlatformDuration(0);
+	if(isNormalFrame(g_currentStatus)) {
+		activeElapsed = g_results[0].m_totalTime + g_current.m_totalTime;
+	} else if(g_currentStatus == Menu) {
+		activeElapsed = g_results[Menu].m_totalTime + g_current.m_totalTime;
+	}
+	
+	if(g_timeLimit != PlatformDuration::max() && activeElapsed >= g_timeLimit) {
 		if(!g_screenshotPath.empty() && !g_screenshotSaved && GRenderer && GRenderer->isInitialized()) {
 			Image img;
 			if(GRenderer->getSnapshot(img) && img.save(fs::path(g_screenshotPath))) {

@@ -109,6 +109,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "graphics/texture/TextureStage.h"
 
 #include "gui/Console.h"
+#include "gui/book/Book.h"
 #include "gui/Cursor.h"
 #include "gui/Hud.h"
 #include "gui/Interface.h"
@@ -597,6 +598,23 @@ static void loadSave(const std::string & saveFile) {
 	GameFlow::setTransition(GameFlow::InGame);
 }
 ARX_PROGRAM_OPTION_ARG("loadsave", "", "Load a specific savegame file", &loadSave, "SAVEFILE")
+
+static std::string g_cinematicToLoad;
+static void loadCinematicOption(const std::string & cinematicFile) {
+	g_cinematicToLoad = cinematicFile;
+	if(g_cinematicToLoad.find('.') == std::string::npos) {
+		g_cinematicToLoad += ".cin";
+	}
+	g_areaToLoad = AreaId(0);
+	skipLogo();
+}
+ARX_PROGRAM_OPTION_ARG("loadcinematic", "", "Load and play a 2D .cin cinematic", &loadCinematicOption, "CINFILE")
+
+static std::string g_benchmarkUiMode;
+static void setBenchmarkUiMode(const std::string & uiMode) {
+	g_benchmarkUiMode = uiMode;
+}
+ARX_PROGRAM_OPTION_ARG("benchmark-ui", "", "Open a 2D UI mode on level load (spells, map, stats, inventory)", &setBenchmarkUiMode, "UIMODE")
 
 static bool HandleGameFlowTransitions() {
 	
@@ -1223,6 +1241,54 @@ void ArxGame::doFrame() {
 	if(g_requestLevelInit) {
 		g_requestLevelInit = false;
 		levelInit();
+		if(!g_cinematicToLoad.empty()) {
+			cinematicPrepare(g_cinematicToLoad, false);
+			g_cinematicToLoad.clear();
+		}
+		if(!g_benchmarkUiMode.empty()) {
+			if(g_benchmarkUiMode == "menu") {
+				ARX_MENU_Launch(false);
+			} else {
+				TRUE_PLAYER_MOUSELOOK_ON = false;
+				player.rune_flags = RuneFlags::all();
+				static const char * const kSampleItems[] = {
+					"graph/obj3d/interactive/items/weapons/sword_mx/sword_mx",
+					"graph/obj3d/interactive/items/weapons/bow_mx/bow_mx",
+					"graph/obj3d/interactive/items/armor/helmet_plate_cm/helmet_plate_cm",
+					"graph/obj3d/interactive/items/magic/ring_invisibility/ring_invisibility",
+					"graph/obj3d/interactive/items/magic/golem_heart/golem_heart",
+					"graph/obj3d/interactive/items/magic/potion_invisible/potion_invisible",
+					"graph/obj3d/interactive/items/magic/rune_aam/rune_aam",
+				};
+				Entity * hoverItem = nullptr;
+				for(const char * itemClass : kSampleItems) {
+					if(Entity * ioo = AddItem(itemClass)) {
+						ioo->scriptload = 1;
+						SendInitScriptEvent(ioo);
+						giveToPlayer(ioo);
+						if(!hoverItem) {
+							hoverItem = ioo;
+						}
+					}
+				}
+				player.Interface |= INTER_INVENTORY;
+				if(hoverItem) {
+					FlyingOverIO = hoverItem;
+				}
+				if(g_benchmarkUiMode == "spells") {
+					g_playerBook.openPage(BOOKMODE_SPELLS, false);
+				} else if(g_benchmarkUiMode == "map") {
+					g_miniMap.reveal();
+					g_playerBook.openPage(BOOKMODE_MINIMAP, false);
+				} else if(g_benchmarkUiMode == "stats") {
+					g_playerBook.openPage(BOOKMODE_STATS, false);
+				} else if(g_benchmarkUiMode == "inventory") {
+					g_miniMap.reveal();
+					SHOW_INGAME_MINIMAP = true;
+				}
+			}
+			g_benchmarkUiMode.clear();
+		}
 	} else {
 		cinematicLaunchWaiting();
 		render();

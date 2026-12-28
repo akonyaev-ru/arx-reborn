@@ -159,9 +159,25 @@ bool TextureContainer::LoadFile(const res::path & strPathname) {
 	}
 	
 	m_size = m_pTexture->getSize();
+	if(tempPath.ext() == ".png") {
+		// Preserve original logical 2D layout size when a 4x remastered .png overrides a base .jpg/.bmp/.tga
+		res::path basePath = strPathname;
+		const char * const origExts[] = { ".jpg", ".jpeg", ".bmp", ".tga" };
+		for(const char * ext : origExts) {
+			basePath.set_ext(ext);
+			if(g_resources->getFile(basePath)) {
+				size_t origW = 0, origH = 0;
+				if(Image::loadDimensions(basePath, origW, origH) && origW > 0 && origH > 0) {
+					m_size = Vec2i(s32(origW), s32(origH));
+				}
+				break;
+			}
+		}
+	}
 	
+	Vec2f gpuSize = Vec2f(m_pTexture->getSize());
 	Vec2f storedSize = Vec2f(m_pTexture->getStoredSize());
-	uv = Vec2f(m_size) / storedSize;
+	uv = gpuSize / storedSize;
 	hd = Vec2f(.5f, .5f) / storedSize;
 	
 	return true;
@@ -210,6 +226,19 @@ bool TextureContainer::CreateHalo() {
 		return false;
 	}
 	
+	const size_t srcW = srcImage.getWidth();
+	const size_t srcH = srcImage.getHeight();
+	if(srcW == 0 || srcH == 0 || m_size.x <= 0 || m_size.y <= 0) {
+		return false;
+	}
+	
+	// Scale halo resolution proportionally when 4x remastered icons are active while keeping logical m_size
+	const size_t scaleX = std::max<size_t>(1, (srcW + size_t(m_size.x) / 2) / size_t(m_size.x));
+	const size_t scaleY = std::max<size_t>(1, (srcH + size_t(m_size.y) / 2) / size_t(m_size.y));
+	const size_t padX = HALO_RADIUS * scaleX;
+	const size_t padY = HALO_RADIUS * scaleY;
+	const size_t blurRadius = std::max<size_t>(1, (padX + padY) / 2);
+	
 	// Allocate and add the texture to the linked list of textures;
 	res::path haloName = m_texName.string();
 	haloName.append("_halo");
@@ -218,35 +247,44 @@ bool TextureContainer::CreateHalo() {
 	TextureHalo->m_pTexture = GRenderer->createTexture();
 	
 	Image im;
-	
-	size_t width = size_t(m_size.x) + HALO_RADIUS * 2;
-	size_t height = size_t(m_size.y) + HALO_RADIUS * 2;
-	im.create(width, height, srcImage.getFormat());
-	
-	// Center the image, offset by radius to contain the edges of the blur
+	size_t width = srcW + padX * 2;
+	size_t height = srcH + padY * 2;
+	im.create(width, height, Image::Format_L8);
 	im.clear();
-	im.copy(srcImage, HALO_RADIUS, HALO_RADIUS);
 	
-	// Convert image to grayscale, and turn it to black & white
-	im.toGrayscale(Image::Format_L8);
-	im.applyThreshold(0, ~0);
-
-	// Blur the image
-	im.blur(HALO_RADIUS);
-
-	// Increase the gamma of the blur outline
+	const unsigned char * srcData = srcImage.getData();
+	unsigned char * dstData = im.getData();
+	const size_t ch = srcImage.getNumChannels();
+	const bool useAlphaMask = srcImage.hasAlpha() && ch >= 2;
+	
+	for(size_t y = 0; y < srcH; y++) {
+		const unsigned char * sRow = srcData + y * srcW * ch;
+		unsigned char * dRow = dstData + (y + padY) * width + padX;
+		for(size_t x = 0; x < srcW; x++) {
+			bool covered = false;
+			if(useAlphaMask) {
+				covered = sRow[x * ch + (ch - 1)] > 32;
+			} else if(ch >= 3) {
+				covered = (sRow[x * ch + 0] | sRow[x * ch + 1] | sRow[x * ch + 2]) != 0;
+			} else {
+				covered = sRow[x * ch] != 0;
+			}
+			dRow[x] = covered ? 255 : 0;
+		}
+	}
+	
+	// Blur the silhouette at native (4x) icon resolution and boost halo outline gamma
+	im.blur(blurRadius);
 	im.applyGamma(10.0f);
 	
 	TextureHalo->m_pTexture->create(im, 0);
 	
-	TextureHalo->m_size = TextureHalo->m_pTexture->getSize();
+	TextureHalo->m_size = m_size + Vec2i(s32(HALO_RADIUS * 2));
 	
-	Vec2i storedSize = TextureHalo->m_pTexture->getStoredSize();
-	TextureHalo->uv = Vec2f(
-		float(TextureHalo->m_size.x) / storedSize.x,
-		float(TextureHalo->m_size.y) / storedSize.y
-	);
-	TextureHalo->hd = Vec2f(.5f / storedSize.x, .5f / storedSize.y);
+	Vec2f gpuSize = Vec2f(TextureHalo->m_pTexture->getSize());
+	Vec2f storedSize = Vec2f(TextureHalo->m_pTexture->getStoredSize());
+	TextureHalo->uv = gpuSize / storedSize;
+	TextureHalo->hd = Vec2f(.5f, .5f) / storedSize;
 	
 	return true;
 }

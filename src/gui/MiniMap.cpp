@@ -427,7 +427,11 @@ void MiniMap::drawBackground(MapLevel level, Rect boundaries, Vec2f start, float
 	
 	Vec2f d(0.f);
 	if(m_levels[level].m_texContainer) {
-		d = 0.04f / Vec2f(m_levels[level].m_texContainer->m_pTexture->getStoredSize());
+		Vec2f logicalMapSize = Vec2f(m_levels[level].m_texContainer->size());
+		Vec2f mapUv = m_levels[level].m_texContainer->uv;
+		if(logicalMapSize.x > 0.f && logicalMapSize.y > 0.f && mapUv.x > 0.f && mapUv.y > 0.f) {
+			d = 0.04f / (logicalMapSize / mapUv);
+		}
 	}
 	Vec2f v2 = 100.f * d * g_mapMod;
 	

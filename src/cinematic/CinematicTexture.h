@@ -115,6 +115,7 @@ struct CinematicGrid {
 	void FreeGrille();
 	
 	void AddQuadUVs(Vec2i depc, Vec2i tc, Vec2i bitmappos, Vec2i bitmapw, Texture * tex);
+	void AddFullTextureUVs(Vec2i logicalSize, Vec2i imgSize, Vec2i totalCells, Texture * tex);
 	void ReajustUV();
 	
 private:

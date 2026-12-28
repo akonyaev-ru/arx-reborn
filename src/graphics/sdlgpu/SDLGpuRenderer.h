@@ -196,7 +196,8 @@ public:
 	
 	void begin3DScene() override;
 	void end3DScene() override;
-	[[nodiscard]] bool usesGpuDynamicLighting() const override { return m_postProcessEnabled; }
+	[[nodiscard]] bool usesGpuDynamicLighting() const override { return m_postProcessEnabled && m_in3DScene; }
+	[[nodiscard]] size_t getMaxTextureSize() const override { return 16384; }
 	[[nodiscard]] bool supportsSrgbAlbedo() const { return m_srgbAlbedoSupported; }
 	
 	void present();

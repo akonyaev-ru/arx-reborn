@@ -385,6 +385,7 @@ public:
 	virtual void begin3DScene() { }
 	virtual void end3DScene() { }
 	[[nodiscard]] virtual bool usesGpuDynamicLighting() const { return false; }
+	[[nodiscard]] virtual size_t getMaxTextureSize() const { return 2048; }
 	
 	void setRenderState(RenderState state) noexcept { m_state = state; }
 	[[nodiscard]] RenderState getRenderState() const noexcept { return m_state; }

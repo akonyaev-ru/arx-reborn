@@ -52,6 +52,7 @@ public:
 	
 	bool load(const res::path & filename);
 	bool load(const char * data, size_t size, const char * file = nullptr);
+	static bool loadDimensions(const res::path & filename, size_t & outWidth, size_t & outHeight);
 	
 	void create(size_t width, size_t height, Format format);
 	
