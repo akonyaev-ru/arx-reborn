@@ -34,7 +34,9 @@
 #include <windows.h>
 #endif
 
-#if ARX_HAVE_SDL2
+#if ARX_HAVE_SDL3
+#include <SDL3/SDL.h>
+#elif ARX_HAVE_SDL2
 #include <SDL.h>
 #endif
 
@@ -333,14 +335,20 @@ static int xmessageCommand(DialogType type, const std::string & message,
 	return platform::run(command.data());
 }
 
-#if ARX_HAVE_SDL2
+#if ARX_HAVE_SDL3 || ARX_HAVE_SDL2
 static int sdlDialogCommand(DialogType type, const std::string & message,
                             const std::string & title) {
 	
 	bool wasInitialized = (SDL_WasInit(SDL_INIT_VIDEO) != 0);
+	#if ARX_HAVE_SDL3
+	if(!wasInitialized && !SDL_Init(SDL_INIT_VIDEO)) {
+		return -2;
+	}
+	#else
 	if(!wasInitialized && SDL_Init(SDL_INIT_VIDEO) != 0) {
 		return -2;
 	}
+	#endif
 	
 	int ret = -2;
 	
@@ -394,10 +402,16 @@ static int sdlDialogCommand(DialogType type, const std::string & message,
 		}
 	}
 	
-	int buttonid;
+	int buttonid = -1;
+	#if ARX_HAVE_SDL3
+	if(SDL_ShowMessageBox(&box, &buttonid)) {
+		ret = (buttonid == -1) ? 2 : buttonid;
+	}
+	#else
 	if(SDL_ShowMessageBox(&box, &buttonid) >= 0) {
 		ret = (buttonid == -1) ? 2 : buttonid;
 	}
+	#endif
 	
 	if(!wasInitialized) {
 		SDL_QuitSubSystem(SDL_INIT_VIDEO);
@@ -425,7 +439,7 @@ static bool showDialog(DialogType type, const std::string & message,
 		usingKDE ? &zenityCommand : &kdialogCommand,
 		&gxmessageCommand,
 		&xdialogCommand,
-		#if ARX_HAVE_SDL2
+		#if ARX_HAVE_SDL3 || ARX_HAVE_SDL2
 		&sdlDialogCommand,
 		#endif
 		&xmessageCommand
@@ -442,7 +456,7 @@ static bool showDialog(DialogType type, const std::string & message,
 	 * If we have no native way to display a message box, fall back to SDL.
 	 * This will look ugly on Linux, so do this only if we really have to.
 	 */
-	#if ARX_HAVE_SDL2
+	#if ARX_HAVE_SDL3 || ARX_HAVE_SDL2
 	Uint32 flags = 0;
 	switch(type) {
 		case DialogInfo:       flags = SDL_MESSAGEBOX_INFORMATION; break;
@@ -451,9 +465,15 @@ static bool showDialog(DialogType type, const std::string & message,
 		case DialogWarnYesNo:  flags = SDL_MESSAGEBOX_WARNING;     break;
 		default: /* unsupported */ break;
 	}
+	#if ARX_HAVE_SDL3
+	if(flags && SDL_ShowSimpleMessageBox(flags, title.c_str(), message.c_str(), nullptr)) {
+		return true;
+	}
+	#else
 	if(flags && !SDL_ShowSimpleMessageBox(flags, title.c_str(), message.c_str(), nullptr)) {
 		return true;
 	}
+	#endif
 	#endif
 	
 	std::cerr << "Failed to show a dialog: " << title << ": " << message << '\n';

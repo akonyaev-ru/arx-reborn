@@ -171,6 +171,9 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 
 #include "window/RenderWindow.h"
 
+#if ARX_HAVE_SDL3
+#include "window/SDL3Window.h"
+#endif
 #if ARX_HAVE_SDL2
 #include "window/SDL2Window.h"
 #endif
@@ -441,6 +444,15 @@ bool ArxGame::initWindow(RenderWindow * window) {
 bool ArxGame::initWindow() {
 	
 	arx_assert(m_MainWindow == nullptr);
+	
+	#if ARX_HAVE_SDL3
+	if(!m_MainWindow) {
+		RenderWindow * window = new SDL3Window;
+		if(!initWindow(window)) {
+			delete window;
+		}
+	}
+	#endif
 	
 	#if ARX_HAVE_SDL2
 	if(!m_MainWindow) {

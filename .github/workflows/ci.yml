@@ -20,13 +20,14 @@ jobs:
       env:
         HOMEBREW_NO_AUTO_UPDATE: 1
         HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
-      run: brew install cmake ninja boost freetype sdl2 sdl3 libepoxy cppunit glm openal-soft
+      run: brew install cmake ninja boost freetype sdl3 libepoxy cppunit glm openal-soft
 
     - name: Configure
       run: |
         cmake --version
         cmake -G Ninja -B build \
           -DDEVELOPER=ON \
+          -DWITH_SDL=3 \
           -DWERROR=OFF \
           -DICON_TYPE=none \
           -DBUILD_CRASHHANDLER=OFF \
@@ -49,20 +50,20 @@ jobs:
       uses: actions/cache@v4
       with:
         path: |
-          ${{ env.VCPKG_INSTALLATION_ROOT }}/installed
+          C:/vcpkg/installed
           ~/AppData/Local/vcpkg/archives
-        key: vcpkg-win64-phase0-v1
+        key: vcpkg-win64-sdl3-v1
 
     - name: Install dependencies (vcpkg)
       shell: pwsh
       run: |
         vcpkg install --triplet x64-windows `
-          zlib freetype openal-soft sdl2 sdl3 libepoxy glm cppunit `
+          zlib freetype openal-soft sdl3 libepoxy glm cppunit `
           boost-algorithm boost-array boost-circular-buffer boost-config `
           boost-container boost-crc boost-format boost-function-types `
           boost-intrusive boost-io boost-iterator boost-lexical-cast `
-          boost-math boost-operators boost-preprocessor boost-range `
-          boost-scope-exit boost-smart-ptr boost-version
+          boost-math boost-preprocessor boost-range `
+          boost-scope-exit boost-smart-ptr boost-utility
 
     - name: Setup MSVC environment
       uses: ilammy/msvc-dev-cmd@v1
@@ -78,6 +79,7 @@ jobs:
           -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
           -DCMAKE_PREFIX_PATH="$vcpkgInstalled" `
           -DDEVELOPER=ON `
+          -DWITH_SDL=3 `
           -DWERROR=OFF `
           -DUSE_STATIC_LIBS=OFF `
           -DICON_TYPE=none `

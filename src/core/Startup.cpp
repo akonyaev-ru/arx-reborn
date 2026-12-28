@@ -27,6 +27,8 @@
 #include <algorithm>
 #include <cstdlib>
 
+#include "Configure.h"
+
 #include "platform/Platform.h"
 
 #if ARX_PLATFORM == ARX_PLATFORM_WIN32
@@ -71,7 +73,7 @@
  * This is needed to initialize NSApplication - otherwise we will later
  * crash when trying to use SDL windowing functions.
  */
-#if ARX_PLATFORM == ARX_PLATFORM_MACOS
+#if ARX_PLATFORM == ARX_PLATFORM_MACOS && !ARX_HAVE_SDL3
 	#include <SDL_main.h>
 #else
 	#undef main /* in case SDL.h was already included */

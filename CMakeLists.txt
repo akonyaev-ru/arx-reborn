@@ -82,7 +82,7 @@ suboption(USE_X11 "Check for X11 support in used libraries" BOOL ${default_USE_X
 option(USE_WAYLAND "Check for Wayland support in used libraries" OFF)
 
 # Alternative dependencies
-set(WITH_SDL CACHE STRING "The SDL version to use: 1 or 2 or empty (use any)")
+set(WITH_SDL CACHE STRING "The SDL version to use: 1, 2 or 3 or empty (use any)")
 set(WITH_QT CACHE STRING "The Qt version to use: 4, 5, 6 or empty (use any)")
 set(WITH_OPENGL CACHE STRING "The OpenGL wrangler to use: epoxy or glew or empty (use any)")
 
@@ -452,6 +452,18 @@ if(USE_OPENAL)
 endif()
 
 # SDL
+if(NOT ARX_HAVE_SDL AND (NOT WITH_SDL OR WITH_SDL EQUAL 3))
+	if(NOT WITH_SDL)
+		set(SDL_OPTIONAL_DEPENDENCY)
+	else()
+		set(SDL_OPTIONAL_DEPENDENCY ${OPTIONAL_DEPENDENCY})
+	endif()
+	find_package(SDL3 CONFIG ${SDL_OPTIONAL_DEPENDENCY})
+	if(SDL3_FOUND)
+		set(ARX_HAVE_SDL3 1)
+		set(ARX_HAVE_SDL 1)
+	endif()
+endif()
 if(NOT ARX_HAVE_SDL AND (NOT WITH_SDL OR WITH_SDL EQUAL 2))
 	if(NOT WITH_SDL)
 		set(SDL_OPTIONAL_DEPENDENCY)
@@ -584,7 +596,7 @@ if(BUILD_DOCS)
 endif()
 
 # Check for consistent configuration between SDL and libepoxy/GLEW
-if(ARX_HAVE_SDL AND ARX_HAVE_OPENGL AND NOT WIN32 AND NOT APPLE AND NOT HAIKU)
+if(ARX_HAVE_SDL AND NOT ARX_HAVE_SDL3 AND ARX_HAVE_OPENGL AND NOT WIN32 AND NOT APPLE AND NOT HAIKU)
 	set(old_CMAKE_REQUIRED_INCLUDES)
 	if(ARX_HAVE_SDL2)
 		set(CMAKE_REQUIRED_INCLUDES ${SDL2_INCLUDE_DIRS})
@@ -1101,6 +1113,7 @@ set(INPUT_SOURCES
 )
 set(INPUT_SDL1_SOURCES src/input/SDL1InputBackend.cpp)
 set(INPUT_SDL2_SOURCES src/input/SDL2InputBackend.cpp)
+set(INPUT_SDL3_SOURCES src/input/SDL3InputBackend.cpp)
 
 set(IO_SOURCES
 	src/io/IniReader.cpp
@@ -1247,6 +1260,7 @@ set(WINDOW_SOURCES
 )
 set(WINDOW_SDL1_SOURCES src/window/SDL1Window.cpp)
 set(WINDOW_SDL2_SOURCES src/window/SDL2Window.cpp)
+set(WINDOW_SDL3_SOURCES src/window/SDL3Window.cpp)
 if(USE_X11 AND SDL_HAVE_VIDEO_X11)
 	list(APPEND WINDOW_SDL2_SOURCES src/window/SDL2X11Util.c)
 	set(ARX_HAVE_SDL2_X11 1)
@@ -1294,11 +1308,19 @@ else()
 	unset(ARX_HAVE_SDL)
 	unset(ARX_HAVE_SDL1)
 	unset(ARX_HAVE_SDL2)
+	unset(ARX_HAVE_SDL3)
 endif()
 
 # Windowing / input
 if(ARX_HAVE_SDL)
-	if(ARX_HAVE_SDL2)
+	if(ARX_HAVE_SDL3)
+		list(APPEND WINDOW_SOURCES ${WINDOW_SDL3_SOURCES})
+		list(APPEND INPUT_SOURCES ${INPUT_SDL3_SOURCES})
+		list(APPEND ARX_LIBRARIES SDL3::SDL3)
+		if(MACOS)
+			list(APPEND ARX_LIBRARIES "-framework Cocoa")
+		endif()
+	elseif(ARX_HAVE_SDL2)
 		list(APPEND WINDOW_SOURCES ${WINDOW_SDL2_SOURCES})
 		list(APPEND INPUT_SOURCES ${INPUT_SDL2_SOURCES})
 		list(APPEND ARX_LIBRARIES ${SDL2_LIBRARIES})
@@ -1978,6 +2000,7 @@ print_configuration("Audio features"
 	ARX_HAVE_OPENAL_HRTF "HRTF"
 )
 print_configuration("Windowing"
+	ARX_HAVE_SDL3 "SDL 3"
 	ARX_HAVE_SDL2 "SDL 2"
 	ARX_HAVE_SDL1 "SDL 1.2"
 	HAVE_QT6      "Qt 6"
@@ -2028,7 +2051,7 @@ if(WIN32 AND NOT ARX_HAVE_CXX17_FSTREAM_WCHAR)
 endif()
 
 # Check for consistent configuration between SDL and libepoxy/GLEW
-if(ARX_HAVE_SDL AND ARX_HAVE_OPENGL AND NOT WIN32 AND NOT APPLE AND NOT HAIKU)
+if(ARX_HAVE_SDL AND NOT ARX_HAVE_SDL3 AND ARX_HAVE_OPENGL AND NOT WIN32 AND NOT APPLE AND NOT HAIKU)
 	if(USE_X11 AND NOT SDL_HAVE_VIDEO_X11)
 		message(${severity} "SDL is not configured with X11 support")
 	endif()
