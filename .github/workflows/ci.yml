@@ -52,7 +52,8 @@ jobs:
         path: |
           C:/vcpkg/installed
           ~/AppData/Local/vcpkg/archives
-        key: vcpkg-win64-sdl3-v1
+        key: vcpkg-win64-sdl3-v2
+        save-always: true
 
     - name: Install dependencies (vcpkg)
       shell: pwsh
@@ -60,7 +61,7 @@ jobs:
         vcpkg install --triplet x64-windows `
           zlib freetype openal-soft sdl3 libepoxy glm cppunit `
           boost-algorithm boost-array boost-circular-buffer boost-config `
-          boost-container boost-crc boost-format boost-function-types `
+          boost-container boost-crc boost-date-time boost-format boost-function-types `
           boost-intrusive boost-io boost-iterator boost-lexical-cast `
           boost-math boost-preprocessor boost-range `
           boost-scope-exit boost-smart-ptr boost-utility

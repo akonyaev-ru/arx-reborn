@@ -374,7 +374,7 @@ bool SDL3Window::initialize() {
 		SDL_PropertiesID props = SDL_GetWindowProperties(m_window);
 		HWND hwnd = static_cast<HWND>(SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
 		if(hwnd) {
-			nativeWindow = reinterpret_cast<u64>(hwnd);
+			nativeWindow = u64(reinterpret_cast<uintptr_t>(hwnd));
 			HICON largeIcon = nullptr;
 			HICON smallIcon = nullptr;
 			ExtractIconExW(platform::getModuleFileName(nullptr), 0, &largeIcon, &smallIcon, 1);
