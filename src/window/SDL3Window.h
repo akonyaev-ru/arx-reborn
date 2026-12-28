@@ -28,6 +28,7 @@
 #include "window/RenderWindow.h"
 
 class SDL3InputBackend;
+class SDLGpuRenderer;
 
 class SDL3Window final : public RenderWindow {
 	
@@ -64,6 +65,7 @@ public:
 	
 private:
 	
+	bool initializeSDLGpu();
 	int createWindowAndGLContext(const char * profile);
 	
 	void changeMode(DisplayMode mode, bool fullscreen);
@@ -73,6 +75,7 @@ private:
 	
 	SDL_Window * m_window;
 	SDL_GLContext m_glcontext;
+	SDLGpuRenderer * m_gpuRenderer;
 	
 	SDL3InputBackend * m_input;
 	

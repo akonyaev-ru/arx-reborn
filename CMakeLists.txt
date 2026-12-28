@@ -1316,6 +1316,7 @@ if(ARX_HAVE_SDL)
 	if(ARX_HAVE_SDL3)
 		list(APPEND WINDOW_SOURCES ${WINDOW_SDL3_SOURCES})
 		list(APPEND INPUT_SOURCES ${INPUT_SDL3_SOURCES})
+		list(APPEND GRAPHICS_SOURCES src/graphics/sdlgpu/SDLGpuRenderer.cpp)
 		list(APPEND ARX_LIBRARIES SDL3::SDL3)
 		if(MACOS)
 			list(APPEND ARX_LIBRARIES "-framework Cocoa")
@@ -1991,6 +1992,7 @@ print_configuration("Filesystem backend" FIRST
 	1                         "Boost"
 )
 print_configuration("Renderer"
+	ARX_HAVE_SDL3  "SDL_GPU (Metal/Vulkan)"
 	ARX_HAVE_EPOXY "OpenGL (libepoxy)"
 	ARX_HAVE_EPOXY "OpenGL ES (libepoxy)"
 	ARX_HAVE_GLEW  "OpenGL (GLEW)"

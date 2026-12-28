@@ -1,0 +1,290 @@
+/*
+ * Copyright 2026 Arx Reborn Contributors
+ *
+ * This file is part of Arx Reborn (fork of Arx Libertatis).
+ *
+ * Arx Reborn is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Arx Reborn is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Arx Reborn.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#ifndef ARX_GRAPHICS_SDLGPU_SDLGPURENDERER_H
+#define ARX_GRAPHICS_SDLGPU_SDLGPURENDERER_H
+
+#include <cstdint>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+#include <SDL3/SDL.h>
+#include <boost/intrusive/list.hpp>
+
+#include "graphics/Renderer.h"
+#include "graphics/Vertex.h"
+#include "graphics/VertexBuffer.h"
+#include "graphics/texture/Texture.h"
+#include "graphics/texture/TextureStage.h"
+#include "math/Rectangle.h"
+#include "platform/Platform.h"
+
+class SDLGpuRenderer;
+
+class SDLGpuTexture final : public Texture, public boost::intrusive::list_base_hook<> {
+	
+public:
+	
+	explicit SDLGpuTexture(SDLGpuRenderer * renderer);
+	~SDLGpuTexture() override;
+	
+	bool create() override;
+	void upload() override;
+	void destroy() override;
+	
+	SDL_GPUTexture * getHandle() const { return m_handle; }
+	u32 getMipLevels() const { return m_mipLevels; }
+	bool isPendingUpload() const { return m_pendingUpload; }
+	void clearPendingUpload() { m_pendingUpload = false; }
+	const std::vector<u8> & getStagingRgba() const { return m_stagingRgba; }
+	void releaseStagingRgba() { m_stagingRgba.clear(); m_stagingRgba.shrink_to_fit(); }
+	
+private:
+	
+	SDLGpuRenderer * m_renderer;
+	SDL_GPUTexture * m_handle;
+	u32 m_mipLevels;
+	bool m_pendingUpload;
+	std::vector<u8> m_stagingRgba;
+	
+};
+
+class SDLGpuTextureStage final : public TextureStage {
+	
+public:
+	
+	SDLGpuTextureStage(unsigned int stage);
+	~SDLGpuTextureStage() override = default;
+	
+	Texture * getTexture() const override { return m_tex; }
+	void setTexture(Texture * pTexture) override;
+	void resetTexture() override;
+	
+	void setColorOp(TextureOp textureOp) override { m_colorOp = textureOp; }
+	void setAlphaOp(TextureOp textureOp) override { m_alphaOp = textureOp; }
+	
+	TextureOp getColorOp() const { return m_colorOp; }
+	TextureOp getAlphaOp() const { return m_alphaOp; }
+	
+	void setMipMapLODBias(float bias) override { m_lodBias = bias; }
+	float getMipMapLODBias() const { return m_lodBias; }
+	
+private:
+	
+	SDLGpuTexture * m_tex;
+	TextureOp m_colorOp;
+	TextureOp m_alphaOp;
+	float m_lodBias;
+	
+};
+
+class SDLGpuRenderer final : public Renderer {
+	
+public:
+	
+	enum VertexLayout : u8 {
+		LayoutTL = 0,
+		LayoutSMY = 1,
+		LayoutSMY3 = 2,
+	};
+	
+	explicit SDLGpuRenderer(SDL_Window * window = nullptr);
+	~SDLGpuRenderer() override;
+	
+	bool createDevice(SDL_Window * window, bool debugMode);
+	bool isDeviceValid() const { return m_device != nullptr; }
+	const char * getBackendDriverName() const;
+	
+	void initialize() override;
+	void beforeResize(bool wasOrIsFullscreen) override;
+	void afterResize() override;
+	
+	void SetViewMatrix(const glm::mat4x4 & matView) override;
+	void SetProjectionMatrix(const glm::mat4x4 & matProj) override;
+	
+	void ReleaseAllTextures() override;
+	void RestoreAllTextures() override;
+	void reloadColorKeyTextures() override;
+	
+	Texture * createTexture() override;
+	
+	void SetViewport(const Rect & viewport) override;
+	void SetScissor(const Rect & rect) override;
+	
+	void Clear(BufferFlags bufferFlags, Color clearColor = Color(), float clearDepth = 1.f,
+	           size_t nrects = 0, Rect * rect = 0) override;
+	
+	void SetFogColor(Color color) override;
+	void SetFogParams(float fogStart, float fogEnd) override;
+	
+	void SetAntialiasing(bool enable) override;
+	void SetFillMode(FillMode mode) override;
+	
+	float getMaxSupportedAnisotropy() const override { return m_maxSupportedAnisotropy; }
+	void setMaxAnisotropy(float value) override;
+	
+	AlphaCutoutAntialising getMaxSupportedAlphaCutoutAntialiasing() const override {
+		return NoAlphaCutoutAA;
+	}
+	
+	std::unique_ptr<VertexBuffer<TexturedVertex>> createVertexBufferTL(size_t capacity, BufferUsage usage) override;
+	std::unique_ptr<VertexBuffer<SMY_VERTEX>> createVertexBuffer(size_t capacity, BufferUsage usage) override;
+	std::unique_ptr<VertexBuffer<SMY_VERTEX3>> createVertexBuffer3(size_t capacity, BufferUsage usage) override;
+	
+	void drawIndexed(Primitive primitive, const TexturedVertex * vertices, size_t nvertices,
+	                 unsigned short * indices, size_t nindices) override;
+	
+	bool getSnapshot(Image & image) override;
+	bool getSnapshot(Image & image, size_t width, size_t height) override;
+	
+	void present();
+	bool setVSync(int vsync);
+	void setGamma(float gamma) { m_gamma = gamma; }
+	
+	// Internal helpers called by SDLGpuVertexBuffer & SDLGpuTexture
+	void recordDraw(VertexLayout layout, Primitive primitive, const void * vertices,
+	                size_t vertexStride, size_t nvertices,
+	                const unsigned short * indices, size_t nindices);
+	void queueTextureUpload(SDLGpuTexture * texture);
+	void onTextureDestroyed(SDLGpuTexture * texture);
+	SDL_GPUDevice * getDevice() const { return m_device; }
+	
+private:
+	
+	struct alignas(16) VsUniforms {
+		glm::mat4 viewProj;
+		glm::mat4 view;
+		glm::vec4 viewportScale;
+	};
+	
+	struct alignas(16) FsUniforms {
+		glm::vec4 fogColor;
+		glm::vec4 fogParams;
+		glm::uvec4 stageColorOps;
+		glm::uvec4 stageAlphaOps;
+	};
+	
+	struct ClearCmd {
+		bool clearColor;
+		bool clearDepth;
+		SDL_FColor color;
+		float depth;
+	};
+	
+	struct DrawCmd {
+		VertexLayout layout;
+		SDL_GPUPrimitiveType topology;
+		FillMode fillMode;
+		RenderState state;
+		Rect viewport;
+		Rect scissor;
+		u32 vertexByteOffset;
+		u32 firstIndex;
+		u32 indexCount;
+		u32 vertexCount;
+		bool indexed;
+		VsUniforms vsUniforms;
+		FsUniforms fsUniforms;
+		SDLGpuTexture * textures[3];
+		u32 samplerKeys[3];
+	};
+	
+	struct FrameCommand {
+		enum Type : u8 {
+			CmdClear,
+			CmdDraw,
+		};
+		Type type;
+		u32 index; // index into m_clears or m_draws
+	};
+	
+	void shutdown();
+	void createShaders();
+	void createDummyTexture();
+	void ensureRenderTargets(u32 width, u32 height);
+	void releaseRenderTargets();
+	void ensureGpuBuffers(u32 vertexBytes, u32 indexBytes);
+	void flushFrameToOffscreen(SDL_GPUCommandBuffer * cmdBuf, u32 width, u32 height);
+	void flushPendingTextureUploads(SDL_GPUCommandBuffer * cmdBuf);
+	void resetFrameState();
+	
+	SDL_GPUGraphicsPipeline * getOrCreatePipeline(VertexLayout layout, SDL_GPUPrimitiveType topology,
+	                                              FillMode fillMode, RenderState state);
+	SDL_GPUSampler * getOrCreateSampler(u32 key, TextureStage::WrapMode wrap,
+	                                    TextureStage::FilterMode minF, TextureStage::FilterMode magF,
+	                                    bool hasMipmaps, float lodBias);
+	u32 makeSamplerKey(const SDLGpuTextureStage * stage, const SDLGpuTexture * tex) const;
+	
+	SDL_Window * m_window;
+	SDL_GPUDevice * m_device;
+	bool m_windowClaimed;
+	SDL_GPUTextureFormat m_colorFormat;
+	SDL_GPUTextureFormat m_depthFormat;
+	
+	SDL_GPUShader * m_vsTL;
+	SDL_GPUShader * m_vsSMY;
+	SDL_GPUShader * m_vsSMY3;
+	SDL_GPUShader * m_fsLegacy;
+	
+	SDL_GPUTexture * m_colorTarget;
+	SDL_GPUTexture * m_depthTarget;
+	u32 m_targetWidth;
+	u32 m_targetHeight;
+	
+	SDL_GPUTexture * m_dummyWhiteTex;
+	
+	SDL_GPUBuffer * m_vertexGpuBuf;
+	SDL_GPUTransferBuffer * m_vertexTransferBuf;
+	u32 m_vertexBufCapacity;
+	
+	SDL_GPUBuffer * m_indexGpuBuf;
+	SDL_GPUTransferBuffer * m_indexTransferBuf;
+	u32 m_indexBufCapacity;
+	
+	std::unordered_map<u64, SDL_GPUGraphicsPipeline *> m_pipelines;
+	std::unordered_map<u32, SDL_GPUSampler *> m_samplers;
+	
+	boost::intrusive::list<SDLGpuTexture> m_textures;
+	std::vector<SDLGpuTexture *> m_pendingTextureUploads;
+	
+	// Per-frame recorded packet
+	std::vector<u8> m_frameVertexData;
+	std::vector<u32> m_frameIndexData;
+	std::vector<ClearCmd> m_clears;
+	std::vector<DrawCmd> m_draws;
+	std::vector<FrameCommand> m_commands;
+	
+	// Current logical state
+	glm::mat4x4 m_view;
+	glm::mat4x4 m_projection;
+	Rect m_viewport;
+	Rect m_scissor;
+	Color m_fogColor;
+	float m_fogStart;
+	float m_fogEnd;
+	FillMode m_fillMode;
+	float m_maxAnisotropy;
+	float m_maxSupportedAnisotropy;
+	float m_gamma;
+	bool m_hasRenderedOffscreen;
+	
+};
+
+#endif // ARX_GRAPHICS_SDLGPU_SDLGPURENDERER_H

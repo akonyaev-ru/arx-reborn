@@ -41,32 +41,55 @@
 #include "gui/Credits.h"
 #include "graphics/opengl/GLDebug.h"
 #include "graphics/opengl/OpenGLRenderer.h"
+#include "graphics/sdlgpu/SDLGpuRenderer.h"
 #include "input/SDL3InputBackend.h"
 #include "io/log/Logger.h"
 #include "math/Rectangle.h"
 #include "platform/CrashHandler.h"
 #include "platform/Environment.h"
+#include "platform/ProgramOptions.h"
 #include "platform/WindowsUtils.h"
 #include "platform/profiler/Profiler.h"
+
+static std::string g_rendererOverride;
+
+static void setRendererOverride(std::string renderer) {
+	g_rendererOverride = std::move(renderer);
+}
+
+ARX_PROGRAM_OPTION_ARG("renderer", "", "Override video renderer (SDL_GPU, OpenGL)", &setRendererOverride, "NAME")
 
 SDL3Window * SDL3Window::s_mainWindow = nullptr;
 
 SDL3Window::SDL3Window()
 	: m_window(nullptr)
 	, m_glcontext(nullptr)
+	, m_gpuRenderer(nullptr)
 	, m_input(nullptr)
 	, m_minimizeOnFocusLost(AlwaysEnabled)
 	, m_allowScreensaver(AlwaysDisabled)
 	, m_gamma(1.f)
 	, m_pixelScale(1.f, 1.f)
 {
-	m_renderer = new OpenGLRenderer;
+	const std::string & selected = g_rendererOverride.empty() ? config.video.renderer : g_rendererOverride;
+	bool wantGpu = (selected == "auto")
+	               || (selected == "SDL_GPU")
+	               || (selected == "Metal")
+	               || (selected == "Vulkan")
+	               || (selected == "D3D12");
+	if(wantGpu) {
+		m_gpuRenderer = new SDLGpuRenderer(nullptr);
+		m_renderer = m_gpuRenderer;
+	} else {
+		m_renderer = new OpenGLRenderer;
+	}
 }
 
 SDL3Window::~SDL3Window() {
 	
 	delete m_input;
 	
+	m_gpuRenderer = nullptr;
 	if(m_renderer) {
 		delete m_renderer, m_renderer = nullptr;
 	}
@@ -165,6 +188,38 @@ bool SDL3Window::initializeFramework() {
 	s_mainWindow = this;
 	
 	SDL_SetEventFilter(eventFilter, nullptr);
+	
+	return true;
+}
+
+bool SDL3Window::initializeSDLGpu() {
+	
+	SDL_WindowFlags windowFlags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN
+	                              | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+	if(m_fullscreen) {
+		windowFlags |= SDL_WINDOW_FULLSCREEN;
+	}
+	
+	int initW = (m_mode.resolution.x > 0) ? m_mode.resolution.x : 1280;
+	int initH = (m_mode.resolution.y > 0) ? m_mode.resolution.y : 720;
+	
+	m_window = SDL_CreateWindow(m_title.c_str(), initW, initH, windowFlags);
+	if(!m_window) {
+		LogError << "Could not create SDL_GPU window: " << SDL_GetError();
+		return false;
+	}
+	
+	if(m_fullscreen && m_mode.resolution == Vec2i(0)) {
+		SDL_SetWindowFullscreenMode(m_window, nullptr);
+	}
+	
+	arx_assert(m_gpuRenderer != nullptr);
+	bool debugGpu = (gldebug::mode() == gldebug::Enabled);
+	if(!m_gpuRenderer->createDevice(m_window, debugGpu)) {
+		SDL_DestroyWindow(m_window);
+		m_window = nullptr;
+		return false;
+	}
 	
 	return true;
 }
@@ -283,72 +338,87 @@ bool SDL3Window::initialize() {
 	
 	arx_assert(!m_displayModes.empty());
 	
-	SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+	const std::string & selectedRenderer = g_rendererOverride.empty() ? config.video.renderer : g_rendererOverride;
+	bool autoRenderer = (selectedRenderer == "auto");
 	
-	#if ARX_PLATFORM == ARX_PLATFORM_WIN32
-	SDL_GL_SetAttribute(SDL_GL_ACCELERATED_VISUAL, 1);
-	#endif
-	
-	bool autoRenderer = (config.video.renderer == "auto");
-	gldebug::Mode debugMode = gldebug::mode();
-	
-	int samples = 0;
-	for(int api = 0; api < 2 && samples == 0; api++) {
-		bool first = (api == 0);
-		bool matched = false;
-		
-		if(samples == 0 && first == (autoRenderer || config.video.renderer == "OpenGL")) {
-			matched = true;
-			
-			for(int type = 0; type < ((debugMode == gldebug::Enabled) ? 2 : 1) && samples == 0; type++) {
-				int flags = 0;
-				if(debugMode == gldebug::Enabled && type == 0) {
-					flags |= SDL_GL_CONTEXT_DEBUG_FLAG;
-				}
-				SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, flags);
-				
-				if(debugMode == gldebug::NoError) {
-					SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
-					SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
-					SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-					SDL_GL_SetAttribute(SDL_GL_CONTEXT_NO_ERROR, 1);
-					samples = createWindowAndGLContext("Desktop OpenGL");
-				}
-				if(samples == 0) {
-					SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, 0);
-					SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 1);
-					SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
-					SDL_GL_SetAttribute(SDL_GL_CONTEXT_NO_ERROR, 0);
-					samples = createWindowAndGLContext("Desktop OpenGL");
-				}
-			}
-		}
-		
-		#if ARX_HAVE_EPOXY
-		if(samples == 0 && first == (autoRenderer || config.video.renderer == "OpenGL ES")) {
-			matched = true;
-			
-			for(int type = 0; type < ((debugMode == gldebug::Enabled) ? 2 : 1) && samples == 0; type++) {
-				int flags = 0;
-				if(debugMode == gldebug::Enabled && type == 0) {
-					flags |= SDL_GL_CONTEXT_DEBUG_FLAG;
-				}
-				SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, flags);
-				SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-				SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 1);
-				SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-				samples = createWindowAndGLContext("OpenGL ES");
-			}
-		}
-		#endif
-		
-		if(first && !matched) {
-			LogError << "Unknown renderer: " << config.video.renderer;
+	bool usingGpu = false;
+	if(m_gpuRenderer) {
+		usingGpu = initializeSDLGpu();
+		if(!usingGpu) {
+			LogError << "Failed to initialize SDL_GPU renderer";
+			return false;
 		}
 	}
 	
-	if(samples == 0) {
-		return false;
+	int samples = 0;
+	if(!usingGpu) {
+		
+		SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+		
+		#if ARX_PLATFORM == ARX_PLATFORM_WIN32
+		SDL_GL_SetAttribute(SDL_GL_ACCELERATED_VISUAL, 1);
+		#endif
+		
+		gldebug::Mode debugMode = gldebug::mode();
+		
+		for(int api = 0; api < 2 && samples == 0; api++) {
+			bool first = (api == 0);
+			bool matched = false;
+			
+			if(samples == 0 && first == (autoRenderer || selectedRenderer == "OpenGL")) {
+				matched = true;
+				
+				for(int type = 0; type < ((debugMode == gldebug::Enabled) ? 2 : 1) && samples == 0; type++) {
+					int flags = 0;
+					if(debugMode == gldebug::Enabled && type == 0) {
+						flags |= SDL_GL_CONTEXT_DEBUG_FLAG;
+					}
+					SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, flags);
+					
+					if(debugMode == gldebug::NoError) {
+						SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
+						SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+						SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+						SDL_GL_SetAttribute(SDL_GL_CONTEXT_NO_ERROR, 1);
+						samples = createWindowAndGLContext("Desktop OpenGL");
+					}
+					if(samples == 0) {
+						SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, 0);
+						SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 1);
+						SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
+						SDL_GL_SetAttribute(SDL_GL_CONTEXT_NO_ERROR, 0);
+						samples = createWindowAndGLContext("Desktop OpenGL");
+					}
+				}
+			}
+			
+			#if ARX_HAVE_EPOXY
+			if(samples == 0 && first == (autoRenderer || selectedRenderer == "OpenGL ES")) {
+				matched = true;
+				
+				for(int type = 0; type < ((debugMode == gldebug::Enabled) ? 2 : 1) && samples == 0; type++) {
+					int flags = 0;
+					if(debugMode == gldebug::Enabled && type == 0) {
+						flags |= SDL_GL_CONTEXT_DEBUG_FLAG;
+					}
+					SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, flags);
+					SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+					SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 1);
+					SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+					samples = createWindowAndGLContext("OpenGL ES");
+				}
+			}
+			#endif
+			
+			if(first && !matched) {
+				LogError << "Unknown renderer: " << config.video.renderer;
+			}
+		}
+		
+		if(samples == 0) {
+			delete m_renderer, m_renderer = nullptr;
+			return false;
+		}
 	}
 	
 	{
@@ -356,16 +426,21 @@ bool SDL3Window::initialize() {
 		if(!driver) {
 			driver = "(unknown)";
 		}
-		int red = 0, green = 0, blue = 0, alpha = 0, depth = 0, doublebuffer = 0;
-		SDL_GL_GetAttribute(SDL_GL_RED_SIZE, &red);
-		SDL_GL_GetAttribute(SDL_GL_GREEN_SIZE, &green);
-		SDL_GL_GetAttribute(SDL_GL_BLUE_SIZE, &blue);
-		SDL_GL_GetAttribute(SDL_GL_ALPHA_SIZE, &alpha);
-		SDL_GL_GetAttribute(SDL_GL_DEPTH_SIZE, &depth);
-		SDL_GL_GetAttribute(SDL_GL_DOUBLEBUFFER, &doublebuffer);
-		LogInfo << "Window: " << driver << " r:" << red << " g:" << green << " b:" << blue
-		        << " a:" << alpha << " depth:" << depth << " aa:" << samples << "x"
-		        << " doublebuffer:" << doublebuffer << " hidpi:1";
+		if(usingGpu) {
+			LogInfo << "Window: " << driver << " backend:SDL_GPU(" << m_gpuRenderer->getBackendDriverName()
+			        << ") hidpi:1";
+		} else {
+			int red = 0, green = 0, blue = 0, alpha = 0, depth = 0, doublebuffer = 0;
+			SDL_GL_GetAttribute(SDL_GL_RED_SIZE, &red);
+			SDL_GL_GetAttribute(SDL_GL_GREEN_SIZE, &green);
+			SDL_GL_GetAttribute(SDL_GL_BLUE_SIZE, &blue);
+			SDL_GL_GetAttribute(SDL_GL_ALPHA_SIZE, &alpha);
+			SDL_GL_GetAttribute(SDL_GL_DEPTH_SIZE, &depth);
+			SDL_GL_GetAttribute(SDL_GL_DOUBLEBUFFER, &doublebuffer);
+			LogInfo << "Window: " << driver << " r:" << red << " g:" << green << " b:" << blue
+			        << " a:" << alpha << " depth:" << depth << " aa:" << samples << "x"
+			        << " doublebuffer:" << doublebuffer << " hidpi:1";
+		}
 	}
 	
 	u64 nativeWindow = 0;
@@ -416,6 +491,10 @@ void SDL3Window::setTitle(const std::string & title) {
 }
 
 bool SDL3Window::setVSync(int vsync) {
+	if(m_gpuRenderer) {
+		m_vsync = vsync;
+		return m_gpuRenderer->setVSync(vsync);
+	}
 	if(m_window && !SDL_GL_SetSwapInterval(vsync)) {
 		if(vsync != 0 && vsync != 1) {
 			return setVSync(1);
@@ -429,6 +508,9 @@ bool SDL3Window::setVSync(int vsync) {
 bool SDL3Window::setGamma(float gamma) {
 	// Hardware gamma ramp APIs were removed in SDL3; gamma will be handled in post-process shaders.
 	m_gamma = gamma;
+	if(m_gpuRenderer) {
+		m_gpuRenderer->setGamma(gamma);
+	}
 	return true;
 }
 
@@ -571,8 +653,10 @@ void SDL3Window::processEvents(bool waitForEvent) {
 			
 			case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
 			case SDL_EVENT_WINDOW_RESIZED:
-			case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: {
-				if(!m_fullscreen) {
+			case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+			case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+			case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: {
+				if(!(SDL_GetWindowFlags(m_window) & SDL_WINDOW_MINIMIZED)) {
 					m_renderer->beforeResize(false);
 					updateSize();
 				}
@@ -614,7 +698,11 @@ void SDL3Window::processEvents(bool waitForEvent) {
 
 void SDL3Window::showFrame() {
 	ARX_PROFILE_FUNC();
-	SDL_GL_SwapWindow(m_window);
+	if(m_gpuRenderer) {
+		m_gpuRenderer->present();
+	} else {
+		SDL_GL_SwapWindow(m_window);
+	}
 }
 
 void SDL3Window::hide() {

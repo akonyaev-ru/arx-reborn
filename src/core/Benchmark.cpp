@@ -26,6 +26,9 @@
 #include "core/Application.h"
 #include "core/TimeTypes.h"
 
+#include "graphics/Renderer.h"
+#include "graphics/image/Image.h"
+#include "io/fs/FilePath.h"
 #include "io/log/Logger.h"
 
 #include "platform/Platform.h"
@@ -51,6 +54,8 @@ static const char * const g_names[] = {
 
 static bool g_enabled = false;
 static PlatformDuration g_timeLimit = 0;
+static std::string g_screenshotPath;
+static bool g_screenshotSaved = false;
 static Status g_currentStatus = None;
 static PlatformInstant g_startTime = 0;
 static int g_startCount = 0;
@@ -241,6 +246,15 @@ void begin(Status status) {
 	
 	if(g_timeLimit != PlatformDuration::max() && isNormalFrame(g_currentStatus)
 	   && g_results[0].m_totalTime + g_current.m_totalTime >= g_timeLimit) {
+		if(!g_screenshotPath.empty() && !g_screenshotSaved && GRenderer && GRenderer->isInitialized()) {
+			Image img;
+			if(GRenderer->getSnapshot(img) && img.save(fs::path(g_screenshotPath))) {
+				LogInfo << "Saved benchmark screenshot to " << g_screenshotPath;
+			} else {
+				LogWarning << "Failed to save benchmark screenshot to " << g_screenshotPath;
+			}
+			g_screenshotSaved = true;
+		}
 		mainApp->quit();
 	}
 	
@@ -317,6 +331,11 @@ static void enable(util::cmdline::optional<std::string> limit) {
 	g_enabled = true;
 }
 
+static void setScreenshotPath(std::string path) {
+	g_screenshotPath = std::move(path);
+}
+
 ARX_PROGRAM_OPTION_ARG("benchmark", "", "Log loading times and framerates", &enable, "TIMELIMIT")
+ARX_PROGRAM_OPTION_ARG("benchmark-screenshot", "", "Save a screenshot at end of benchmark", &setScreenshotPath, "FILE")
 
 } // namespace benchmark
