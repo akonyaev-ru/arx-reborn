@@ -134,7 +134,7 @@
 | Режим (Apple M5, Retina `2940×1912`, Уровень 2) | Средний кадр | FPS | Пик памяти | Загрузка уровня |
 | --- | ---: | ---: | ---: | ---: |
 | Классический OpenGL 2.1 (без PBR / теней / HDR) | `13.16 мс` | `76.0 FPS` | — | — |
-| **Arx Reborn `0.5-beta`** (`SDL_GPU` Metal · Vanilla+ PBR + Contact Shadows + Edge-AA + `.glb` + QoL) | **`4.69–5.48 мс`** | **`182–213 FPS`** | **`1.08–1.56 ГБ`** | **`0.30–0.46 с`** |
+| **Arx Reborn `0.6-beta`** (`SDL_GPU` Metal · Vanilla+ PBR + Contact Shadows + Edge-AA + `.glb` + QoL) | **`4.69–5.48 мс`** | **`182–213 FPS`** | **`1.08–1.56 ГБ`** | **`0.30–0.46 с`** |
 
 ---
 
