@@ -35,6 +35,7 @@ public:
 		HasMipmaps    = 1 << 0,
 		ApplyColorKey = 1 << 1,
 		Intensity     = 1 << 2,
+		OpaqueHint    = 1 << 3,
 	};
 	DECLARE_FLAGS(TextureFlag, TextureFlags)
 	

@@ -155,35 +155,57 @@ bool TextureContainer::LoadFile(const res::path & strPathname) {
 		flags |= Texture::Intensity;
 	}
 	
-	if(!m_pTexture->create(tempPath, flags)) {
-		LogError << "Error creating texture " << tempPath;
-		return false;
-	}
-	
-	m_size = m_pTexture->getSize();
-	if(tempPath.ext() == ".png" || tempPath.ext() == ".dds") {
-		// Preserve original logical 2D layout size when a 4x remastered .dds/.png overrides a base .jpg/.bmp/.tga
-		static std::unordered_map<std::string, Vec2i> s_logicalSizeCache;
+	Vec2i origLogicalSize(0);
+	const bool isRemasterOverride = (tempPath.ext() == ".png" || tempPath.ext() == ".dds");
+	if(isRemasterOverride) {
+		// Inspect base .pak asset once to preserve logical 2D layout dimensions and exact opacity (JPEG / NoColorKey BMP)
+		struct BaseAssetInfo {
+			Vec2i size{ 0 };
+			bool isJpg = false;
+			bool isBmp = false;
+		};
+		static std::unordered_map<std::string, BaseAssetInfo> s_baseAssetCache;
 		const std::string cacheKey = strPathname.string();
-		auto cachedIt = s_logicalSizeCache.find(cacheKey);
-		if(cachedIt != s_logicalSizeCache.end()) {
-			m_size = cachedIt->second;
-		} else {
+		auto cachedIt = s_baseAssetCache.find(cacheKey);
+		if(cachedIt == s_baseAssetCache.end()) {
+			BaseAssetInfo info;
 			res::path basePath = strPathname;
 			const char * const origExts[] = { ".jpg", ".jpeg", ".bmp", ".tga" };
 			for(const char * ext : origExts) {
 				basePath.set_ext(ext);
 				if(g_resources->getFile(basePath)) {
+					info.isJpg = (std::strcmp(ext, ".jpg") == 0 || std::strcmp(ext, ".jpeg") == 0);
+					info.isBmp = (std::strcmp(ext, ".bmp") == 0);
 					size_t origW = 0, origH = 0;
 					if(Image::loadDimensions(basePath, origW, origH) && origW > 0 && origH > 0) {
-						m_size = Vec2i(s32(origW), s32(origH));
-						s_logicalSizeCache.emplace(cacheKey, m_size);
+						info.size = Vec2i(s32(origW), s32(origH));
 					}
 					break;
 				}
 			}
+			cachedIt = s_baseAssetCache.emplace(cacheKey, info).first;
+		}
+		origLogicalSize = cachedIt->second.size;
+		if(!(m_dwFlags & Intensity)) {
+			if(cachedIt->second.isJpg || (cachedIt->second.isBmp && (m_dwFlags & NoColorKey))) {
+				flags |= Texture::OpaqueHint;
+			}
+		}
+	} else if(tempPath.ext() == ".jpg" || tempPath.ext() == ".jpeg"
+	          || (tempPath.ext() == ".bmp" && (m_dwFlags & NoColorKey))) {
+		if(!(m_dwFlags & Intensity)) {
+			flags |= Texture::OpaqueHint;
 		}
 	}
+	
+	if(!m_pTexture->create(tempPath, flags)) {
+		LogError << "Error creating texture " << tempPath;
+		return false;
+	}
+	
+	m_size = (isRemasterOverride && origLogicalSize.x > 0 && origLogicalSize.y > 0)
+	         ? origLogicalSize
+	         : m_pTexture->getSize();
 	
 	Vec2f gpuSize = Vec2f(m_pTexture->getSize());
 	Vec2f storedSize = Vec2f(m_pTexture->getStoredSize());

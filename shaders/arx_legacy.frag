@@ -37,6 +37,9 @@ layout(set = 3, binding = 1) uniform LightUniforms {
 	vec4 cameraPosAndCount; // xyz = camera world pos, w = active light count (0..32)
 	vec4 pbrParams;         // x = enablePbr (1 or 0), y = specStrength, z = normalStrength, w = shadowStrength
 	vec4 envTime;           // x = timeSec, y = waterStrength, z = lavaStrength, w = pcfRadiusTexels
+	vec4 envSkyColor;       // rgb = upper hemisphere (-Y) linear radiance, w = envSpecStrength
+	vec4 envHorizonColor;   // rgb = corridor horizon linear radiance, w = unused
+	vec4 envGroundColor;    // rgb = floor bounce (+Y) linear radiance, w = unused
 	vec4 shadowPosNear[4];  // xyz = shadow light world pos, w = near plane
 	vec4 shadowFarEn[4];    // x = far plane, y = enabled (0/1), z = lightIndex, w = isDynamic
 	GpuLight lights[32];
@@ -254,6 +257,13 @@ float evalLavaFlow(vec3 W, float t) {
 	return clamp(0.5 + 0.25 * (f1 + f2) + 0.15 * f3, 0.0, 1.0);
 }
 
+// 3-zone hemispherical room environment radiance (Note: in Arx world space, -Y is UP, +Y is DOWN)
+vec3 sampleRoomEnv(vec3 R) {
+	float up = clamp(-R.y, -1.0, 1.0);
+	vec3 upper = mix(uLights.envHorizonColor.rgb, uLights.envSkyColor.rgb, smoothstep(0.0, 0.85, up));
+	return mix(uLights.envGroundColor.rgb, upper, smoothstep(-0.85, 0.05, up));
+}
+
 vec4 sampleStageTex(sampler2D smp, vec2 uv, bool isIntensity, bool isHwSrgb, bool wantSrgb) {
 	vec4 t = texture(smp, uv);
 	if(isIntensity) {
@@ -384,7 +394,8 @@ void main() {
 		if(u.fogColor.a > 0.5) {
 			float denom = max(u.fogParams.y - u.fogParams.x, 1e-4);
 			float factor = clamp((u.fogParams.y - v_fogDepth) / denom, 0.0, 1.0);
-			combLin = mix(srgbToLinear(u.fogColor.rgb), combLin, factor);
+			// Additive overlays must attenuate toward 0 in fog rather than adding fogColor onto the background
+			combLin = (hdrMode == 2u) ? (combLin * factor) : mix(srgbToLinear(u.fogColor.rgb), combLin, factor);
 		}
 		out_color = vec4(combLin, outAlpha);
 		return;
@@ -403,11 +414,16 @@ void main() {
 	}
 #endif
 
-	// Additive 3D fire / sparks / magic spells
+	// Additive 3D fire / sparks / magic spells (attenuate cleanly by distance fog without additive fog boxes)
 	if(hdrMode == 2u) {
 		vec3 baseLin = (u.stageColorOps.x == 1u) ? albedoLin : (vColorLin * albedoLin * colorOpMul);
 		float lum = dot(baseLin, vec3(0.2126, 0.7152, 0.0722));
 		baseLin *= mix(1.25, 3.4, smoothstep(0.08, 0.75, lum));
+		if(u.fogColor.a > 0.5) {
+			float denom = max(u.fogParams.y - u.fogParams.x, 1e-4);
+			float factor = clamp((u.fogParams.y - v_fogDepth) / denom, 0.0, 1.0);
+			baseLin *= factor;
+		}
 		out_color = vec4(baseLin, outAlpha);
 		return;
 	}
@@ -591,16 +607,42 @@ void main() {
 	                       : ((surfaceKind == 4u || hasOrmMap) ? 0.65
 	                       : ((surfaceKind == 3u) ? 0.48 : 0.22)));
 
-	vec3 lin = diffuseLin * matAo * (1.0 - metallic * 0.28)
-	         + specAccum * (uLights.pbrParams.y * surfaceSpecScale);
+	// 3-zone Hemispherical Room Environment Specular (SH / Fake IBL):
+	// Gives steel helmets, chainmail, blades, shields, and damp dungeon stone natural ambient room luster
+	// outside direct torch cones while gating by local irradSrgb so unlit pitch-black rooms remain dark.
+	vec3 R = reflect(-V, N);
+	float omvEnv = clamp(1.0 - NdotV, 0.0, 1.0);
+	float omvEnv2 = omvEnv * omvEnv;
+	float omvEnv5 = omvEnv2 * omvEnv2 * omvEnv;
+	float irradPeak = max(irradSrgb.r, max(irradSrgb.g, irradSrgb.b));
+	float localRoomVis = clamp(irradPeak * 1.65 + 0.04, 0.03, 1.25);
 
-	// Water Fresnel & Lava self-emissive HDR glow (preserving 100% of original lava rock texture detail!)
+	vec3 envSpec = vec3(0.0);
+	if(wantSpec && surfaceKind != 1u && uLights.envSkyColor.w > 0.01) {
+		float gloss = 1.0 - roughness;
+		vec3 F_env = F0 + (max(vec3(gloss), F0) - F0) * omvEnv5;
+		vec3 envRadiance = mix(uLights.envHorizonColor.rgb, sampleRoomEnv(R), clamp(gloss * 1.15, 0.0, 1.0));
+		float horizonFade = clamp(1.0 + dot(R, N0), 0.15, 1.0);
+		float specAo = clamp(matAo * matAo + gloss * 0.20, 0.0, 1.0);
+		float envWeight = mix(0.14, 1.12, metallic) * (gloss * 0.80 + 0.20) * horizonFade * specAo * localRoomVis;
+		envSpec = envRadiance * F_env * (envWeight * uLights.pbrParams.y * uLights.envSkyColor.w);
+	}
+
+	vec3 lin = diffuseLin * matAo * (1.0 - metallic * 0.22)
+	         + specAccum * (uLights.pbrParams.y * surfaceSpecScale)
+	         + envSpec;
+
+	// Water 2.0 (live 3-zone room reflection + Beer-Lambert depth/grazing absorption) & Lava HDR magma glow
 	if(surfaceKind == 1u && uLights.envTime.y > 0.5) {
-		float NdotV = clamp(dot(N, V), 0.0, 1.0);
-		float fresnel = 0.03 + 0.97 * pow(1.0 - NdotV, 4.4);
-		vec3 deepWaterTint = vec3(0.65, 0.90, 0.95);
-		vec3 envReflect = mix(vec3(0.018, 0.038, 0.048), vec3(0.075, 0.062, 0.048), clamp(N.x * 0.5 + 0.5, 0.0, 1.0));
-		lin = lin * mix(deepWaterTint, vec3(1.0), 0.58) + envReflect * (fresnel * 0.65);
+		float fresnel = 0.025 + 0.975 * omvEnv5;
+		vec3 shallowTint = vec3(0.80, 0.96, 0.98);
+		vec3 deepGrazingTint = vec3(0.34, 0.64, 0.72);
+		vec3 waterAbsorption = mix(deepGrazingTint, shallowTint, clamp(NdotV, 0.0, 1.0));
+		vec3 roomReflect = sampleRoomEnv(R) * clamp(localRoomVis * 1.15, 0.14, 1.35);
+		float waveCrest = clamp((N.x * N.x + N.z * N.z) * 6.5, 0.0, 1.0);
+		vec3 waterSheen = roomReflect * mix(0.85, 1.25, waveCrest);
+		lin = lin * mix(waterAbsorption, vec3(1.0), 0.28) * (1.0 - fresnel * 0.45)
+		    + waterSheen * (fresnel * 0.92);
 	} else if(surfaceKind == 2u && uLights.envTime.z > 0.5) {
 		// Additive emissive HDR magma glow proportional to the original lava texture's hot fissures (zero texture overwrite!)
 		float flow = evalLavaFlow(W, t);

@@ -159,15 +159,17 @@ void PolyBoomAddScorch(const Vec3f & poss) {
 
 void PolyBoomAddSplat(const Sphere & sp, const Color3f & col, long flags) {
 	
-	if(g_decals.size() > (MAX_POLYBOOM / 4) - 30 || (g_decals.size() > 250 && sp.radius < 10)) {
+	if(g_decals.size() > (MAX_POLYBOOM / 4) - 30 || (g_decals.size() > 400 && sp.radius < 10)) {
 		return;
 	}
 	
 	float splatsize = 90;
 	float size = std::min(sp.radius, 40.f) * 0.75f;
+	size_t maxLodDecals = 360;
 	switch(config.video.levelOfDetail) {
 		case 2: {
-			if(g_decals.size() > 160) {
+			maxLodDecals = 360;
+			if(g_decals.size() > maxLodDecals) {
 				return;
 			}
 			splatsize = 90;
@@ -175,7 +177,8 @@ void PolyBoomAddSplat(const Sphere & sp, const Color3f & col, long flags) {
 			break;
 		}
 		case 1: {
-			if(g_decals.size() > 60) {
+			maxLodDecals = 140;
+			if(g_decals.size() > maxLodDecals) {
 				return;
 			}
 			splatsize = 60;
@@ -183,7 +186,8 @@ void PolyBoomAddSplat(const Sphere & sp, const Color3f & col, long flags) {
 			break;
 		}
 		default: {
-			if(g_decals.size() > 10) {
+			maxLodDecals = 30;
+			if(g_decals.size() > maxLodDecals) {
 				return;
 			}
 			splatsize = 30;
@@ -208,8 +212,12 @@ void PolyBoomAddSplat(const Sphere & sp, const Color3f & col, long flags) {
 	
 	Vec3f RealSplatStart = toXZ(sp.origin) + toXZ(-size);
 	
-	for(Decal & decal : g_decals) {
-		decal.fastdecay = true;
+	// Only accelerate decay on the oldest decals when approaching the LOD budget, preserving recent combat splatters
+	if(g_decals.size() > (maxLodDecals * 3) / 4) {
+		const size_t recycleCount = g_decals.size() / 2;
+		for(size_t i = 0; i < recycleCount; i++) {
+			g_decals[i].fastdecay = true;
+		}
 	}
 	
 	for(auto tile : g_tiles->tilesAround(g_tiles->getTile(sp.origin), 3)) {

@@ -83,6 +83,11 @@ void ARXDRAW_DrawInterShadows() {
 	
 	g_shadowBatch.clear();
 	
+	// Real 4-light 6-face GPU PCF dynamic shadows + GTAO contact occlusion replace legacy 2002 axis-aligned square blobs
+	if(GRenderer && GRenderer->usesGpuDynamicLighting()) {
+		return;
+	}
+	
 	for(const auto & entry : treatio) {
 		
 		if(entry.show != SHOW_FLAG_IN_SCENE || !entry.io) {

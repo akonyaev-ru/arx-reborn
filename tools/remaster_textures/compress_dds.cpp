@@ -698,7 +698,8 @@ void writeLe32(uint8_t * p, uint32_t v) {
 }
 
 bool writeDx10DdsFile(const fs::path & dstPath, uint32_t w, uint32_t h, uint32_t mipCount,
-                      uint32_t dxgiFmt, uint32_t blockBytes, const std::vector<uint8_t> & payload) {
+                      uint32_t dxgiFmt, uint32_t blockBytes, uint32_t alphaMode,
+                      const std::vector<uint8_t> & payload) {
 	uint8_t hdr[148] = { };
 	writeLe32(hdr + 0, 0x20534444u); // "DDS "
 	writeLe32(hdr + 4, 124u);        // sizeof(DDS_HEADER)
@@ -721,7 +722,7 @@ bool writeDx10DdsFile(const fs::path & dstPath, uint32_t w, uint32_t h, uint32_t
 	writeLe32(hdr + 132, 3u); // D3D10_RESOURCE_DIMENSION_TEXTURE2D
 	writeLe32(hdr + 136, 0u);
 	writeLe32(hdr + 140, 1u); // arraySize = 1
-	writeLe32(hdr + 144, 0u);
+	writeLe32(hdr + 144, alphaMode); // DDS_ALPHA_MODE_STRAIGHT (1) or DDS_ALPHA_MODE_OPAQUE (3)
 
 	fs::path tmpPath = dstPath;
 	tmpPath += ".tmp";
@@ -815,6 +816,19 @@ bool processOnePng(const fs::path & pngPath, bool forceOverwrite, uint64_t & out
 	base.px.assign(decoded, decoded + size_t(iw) * size_t(ih) * 4u);
 	stbi::stbi_image_free(decoded);
 
+	bool allAlphaOpaque = (ic < 4);
+	if(!allAlphaOpaque) {
+		allAlphaOpaque = true;
+		const size_t pxCount = size_t(base.w) * size_t(base.h);
+		for(size_t p = 0; p < pxCount; p++) {
+			if(base.px[p * 4u + 3u] < 255u) {
+				allAlphaOpaque = false;
+				break;
+			}
+		}
+	}
+	const uint32_t alphaMode = allAlphaOpaque ? 3u : 1u;
+
 	const MapKind kind = classifyFile(pngPath);
 
 	// Skip non-multiple-of-4 2D UI icons so they fall back to exact unpadded PNG dimensions
@@ -891,11 +905,90 @@ bool processOnePng(const fs::path & pngPath, bool forceOverwrite, uint64_t & out
 		cur = downsampleBox(cur, nextW, nextH, kind);
 	}
 
-	if(!writeDx10DdsFile(ddsPath, topW, topH, mipCount, dxgiFmt, blockBytes, payload)) {
+	if(!writeDx10DdsFile(ddsPath, topW, topH, mipCount, dxgiFmt, blockBytes, alphaMode, payload)) {
 		return false;
 	}
 	outDdsBytes = 148ull + payload.size();
 	return true;
+}
+
+bool stampExistingDdsAlphaMode(const fs::path & pngPath, bool & outOpaque, bool & outTouched) {
+	outOpaque = false;
+	outTouched = false;
+	fs::path ddsPath = pngPath;
+	ddsPath.replace_extension(".dds");
+	std::error_code ec;
+	if(!fs::exists(ddsPath, ec) || fs::file_size(ddsPath, ec) < 148) {
+		return true;
+	}
+	// Fast-path check: PNG IHDR color_type (offset 25) == 0 or 2 has no alpha channel at all
+	std::ifstream ifs(pngPath, std::ios::binary | std::ios::ate);
+	if(!ifs.is_open()) {
+		return false;
+	}
+	const std::streamsize fileLen = ifs.tellg();
+	if(fileLen < 30 || fileLen > 256ll * 1024ll * 1024ll) {
+		return false;
+	}
+	ifs.seekg(0, std::ios::beg);
+	uint8_t pngHdr[30] = { };
+	if(!ifs.read(reinterpret_cast<char *>(pngHdr), 30)) {
+		return false;
+	}
+	static const uint8_t kPngSig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+	bool isOpaque = false;
+	if(std::memcmp(pngHdr, kPngSig, 8) == 0 && (pngHdr[25] == 2u || pngHdr[25] == 0u)) {
+		isOpaque = true;
+	} else {
+		ifs.seekg(0, std::ios::beg);
+		std::vector<uint8_t> rawBytes;
+		rawBytes.resize(static_cast<size_t>(fileLen));
+		if(!ifs.read(reinterpret_cast<char *>(rawBytes.data()), fileLen)) {
+			return false;
+		}
+		ifs.close();
+		int iw = 0, ih = 0, ic = 0;
+		stbi::stbi_uc * decoded = stbi::stbi_load_from_memory(rawBytes.data(), int(rawBytes.size()), &iw, &ih, &ic, 4);
+		if(!decoded || iw <= 0 || ih <= 0) {
+			if(decoded) stbi::stbi_image_free(decoded);
+			return false;
+		}
+		isOpaque = (ic < 4);
+		if(!isOpaque) {
+			isOpaque = true;
+			const size_t pxCount = size_t(iw) * size_t(ih);
+			for(size_t p = 0; p < pxCount; p++) {
+				if(decoded[p * 4u + 3u] < 255u) {
+					isOpaque = false;
+					break;
+				}
+			}
+		}
+		stbi::stbi_image_free(decoded);
+	}
+	outOpaque = isOpaque;
+	const uint32_t wantedMode = isOpaque ? 3u : 1u;
+
+	std::fstream fsDds(ddsPath, std::ios::in | std::ios::out | std::ios::binary);
+	if(!fsDds.is_open()) {
+		return false;
+	}
+	uint8_t hdr[148] = { };
+	if(!fsDds.read(reinterpret_cast<char *>(hdr), 148)) {
+		return false;
+	}
+	const uint32_t curMode = uint32_t(hdr[144]) | (uint32_t(hdr[145]) << 8)
+	                       | (uint32_t(hdr[146]) << 16) | (uint32_t(hdr[147]) << 24);
+	if(curMode == wantedMode) {
+		return true;
+	}
+	uint8_t modeBytes[4];
+	writeLe32(modeBytes, wantedMode);
+	fsDds.seekp(144, std::ios::beg);
+	fsDds.write(reinterpret_cast<const char *>(modeBytes), 4);
+	fsDds.flush();
+	outTouched = bool(fsDds);
+	return bool(fsDds);
 }
 
 } // namespace
@@ -907,11 +1000,14 @@ int main(int argc, char ** argv) {
 	int numThreads = 6;
 	int limitFiles = 0;
 	bool forceOverwrite = false;
+	bool stampAlphaOnly = false;
 
 	for(int i = 1; i < argc; i++) {
 		std::string arg = argv[i];
 		if(arg == "--force") {
 			forceOverwrite = true;
+		} else if(arg == "--stamp-alpha") {
+			stampAlphaOnly = true;
 		} else if(arg == "--threads" && i + 1 < argc) {
 			numThreads = std::clamp(std::stoi(argv[++i]), 1, 16);
 		} else if(arg == "--limit" && i + 1 < argc) {
@@ -944,6 +1040,41 @@ int main(int argc, char ** argv) {
 	std::printf("[compress_dds] Found %zu PNG textures in %s (threads=%d)\n",
 	            total, root.string().c_str(), numThreads);
 	std::fflush(stdout);
+
+	if(stampAlphaOnly) {
+		std::atomic<size_t> idxAtom{ 0 };
+		std::atomic<size_t> opaqueCnt{ 0 };
+		std::atomic<size_t> alphaCnt{ 0 };
+		std::atomic<size_t> touchedCnt{ 0 };
+		std::atomic<size_t> errCnt{ 0 };
+		auto t0 = std::chrono::steady_clock::now();
+		std::vector<std::thread> pool;
+		for(int t = 0; t < numThreads; t++) {
+			pool.emplace_back([&]() {
+				for(;;) {
+					size_t idx = idxAtom.fetch_add(1, std::memory_order_relaxed);
+					if(idx >= total) break;
+					const MapKind kind = classifyFile(pngFiles[idx]);
+					if(kind == MapKind::Normal || kind == MapKind::Orm) {
+						continue;
+					}
+					bool isOp = false, touched = false;
+					if(stampExistingDdsAlphaMode(pngFiles[idx], isOp, touched)) {
+						if(isOp) opaqueCnt.fetch_add(1, std::memory_order_relaxed);
+						else alphaCnt.fetch_add(1, std::memory_order_relaxed);
+						if(touched) touchedCnt.fetch_add(1, std::memory_order_relaxed);
+					} else {
+						errCnt.fetch_add(1, std::memory_order_relaxed);
+					}
+				}
+			});
+		}
+		for(auto & w : pool) w.join();
+		double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+		std::printf("[compress_dds --stamp-alpha] DONE in %.2f s: opaque=%zu, alpha=%zu, updated=%zu, errors=%zu\n",
+		            sec, opaqueCnt.load(), alphaCnt.load(), touchedCnt.load(), errCnt.load());
+		return errCnt.load() == 0 ? 0 : 2;
+	}
 
 	auto tStart = std::chrono::steady_clock::now();
 	std::atomic<size_t> nextIdx{ 0 };

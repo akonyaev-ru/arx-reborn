@@ -7,10 +7,12 @@ layout(set = 2, binding = 1) uniform sampler2D u_aoTex;
 layout(set = 2, binding = 2) uniform sampler2D u_bloomNearTex;
 layout(set = 2, binding = 3) uniform sampler2D u_bloomWideTex;
 layout(set = 2, binding = 4) uniform sampler2D u_volTex;
+layout(set = 2, binding = 5) uniform sampler2D u_depthTex;
 
 layout(set = 3, binding = 0) uniform TonemapUniforms {
 	vec4 params;      // x = exposure, y = bloomStrength, z = aoStrength, w = gamma
-	vec4 screenSize;  // xy = targetWidth, targetHeight, z = enablePostProcess (>1.5 enables CAS upscale sharpening), w = volStrength
+	vec4 screenSize;  // xy = targetWidth, targetHeight, z = enablePostProcess (>1.0 enables CAS), w = volStrength
+	vec4 aaParams;    // x = enableEdgeAA (1 or 0), y = casSharpness, z = invSceneWidth, w = invSceneHeight
 } u;
 
 layout(location = 0) out vec4 out_color;
@@ -60,18 +62,27 @@ float ign(vec2 pixel) {
 	return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
 }
 
-// 5-tap Reinhard-bounded Contrast-Adaptive Sharpening (CAS) for sub-native 3D Render Scale -> Retina upscale
-vec3 sampleHdrCAS(vec2 uv, float sharpness) {
+float perceptualHdrLuma(vec3 c) {
+	float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+	return sqrt(lum / (1.0 + lum));
+}
+
+// Unified Single-Pass Karis Tone-Weighted Edge Anti-Aliasing (FXAA 3.11 3x3 Sobel Tangent) + Interior 5-tap CAS:
+// Smooths high-contrast silhouette, grate & alpha-cutout jaggies while keeping interior texture pores crisp
+// and leaving 2D Retina HUD / text 100% untouched.
+vec3 sampleHdrScene(vec2 uv, float sharpness, bool enableAA, vec2 invTex) {
 	vec3 cM = max(texture(u_hdrTex, uv).rgb, vec3(0.0));
-	float peakM = max(cM.r, max(cM.g, cM.b));
-	if(sharpness <= 0.01 || peakM >= 2.2) {
+	if(!enableAA && sharpness <= 0.01) {
 		return cM;
 	}
-	vec2 texel = 0.85 / vec2(max(textureSize(u_hdrTex, 0), ivec2(1)));
-	vec3 cN = max(texture(u_hdrTex, clamp(uv - vec2(0.0, texel.y), vec2(0.0005), vec2(0.9995))).rgb, vec3(0.0));
-	vec3 cS = max(texture(u_hdrTex, clamp(uv + vec2(0.0, texel.y), vec2(0.0005), vec2(0.9995))).rgb, vec3(0.0));
-	vec3 cW = max(texture(u_hdrTex, clamp(uv - vec2(texel.x, 0.0), vec2(0.0005), vec2(0.9995))).rgb, vec3(0.0));
-	vec3 cE = max(texture(u_hdrTex, clamp(uv + vec2(texel.x, 0.0), vec2(0.0005), vec2(0.9995))).rgb, vec3(0.0));
+
+	vec2 uvMin = vec2(0.0005);
+	vec2 uvMax = vec2(0.9995);
+	vec2 casStep = invTex * 0.85;
+	vec3 cN = max(texture(u_hdrTex, clamp(uv - vec2(0.0, casStep.y), uvMin, uvMax)).rgb, vec3(0.0));
+	vec3 cS = max(texture(u_hdrTex, clamp(uv + vec2(0.0, casStep.y), uvMin, uvMax)).rgb, vec3(0.0));
+	vec3 cW = max(texture(u_hdrTex, clamp(uv - vec2(casStep.x, 0.0), uvMin, uvMax)).rgb, vec3(0.0));
+	vec3 cE = max(texture(u_hdrTex, clamp(uv + vec2(casStep.x, 0.0), uvMin, uvMax)).rgb, vec3(0.0));
 
 	vec3 pM = cM / (1.0 + cM);
 	vec3 pN = cN / (1.0 + cN);
@@ -79,20 +90,105 @@ vec3 sampleHdrCAS(vec2 uv, float sharpness) {
 	vec3 pW = cW / (1.0 + cW);
 	vec3 pE = cE / (1.0 + cE);
 
-	vec3 mn = min(pM, min(min(pN, pS), min(pW, pE)));
-	vec3 mx = max(pM, max(max(pN, pS), max(pW, pE)));
-	vec3 amp = clamp(min(mn, 1.0 - mx) / max(mx, vec3(1e-4)), vec3(0.0), vec3(1.0));
-	vec3 w = -sqrt(amp) * mix(0.125, 0.20, clamp(sharpness, 0.0, 1.0));
+	// 1. Interior 5-tap Reinhard-bounded Contrast-Adaptive Sharpening (100% identical crispness on 4x PBR textures)
+	vec3 cCas = cM;
+	float peakM = max(cM.r, max(cM.g, cM.b));
+	if(sharpness > 0.01 && peakM < 2.2) {
+		vec3 mn = min(pM, min(min(pN, pS), min(pW, pE)));
+		vec3 mx = max(pM, max(max(pN, pS), max(pW, pE)));
+		vec3 amp = clamp(min(mn, 1.0 - mx) / max(mx, vec3(1e-4)), vec3(0.0), vec3(1.0));
+		vec3 w = -sqrt(amp) * mix(0.125, 0.20, clamp(sharpness, 0.0, 1.0));
+		vec3 pSharp = clamp((pM + (pN + pS + pW + pE) * w) / max(1.0 + 4.0 * w, vec3(0.25)), mn, mx);
+		vec3 cSharp = pSharp / max(vec3(1.0) - pSharp, vec3(1e-4));
+		cCas = mix(cM, cSharp, 1.0 - smoothstep(1.1, 2.2, peakM));
+	}
 
-	vec3 pSharp = clamp((pM + (pN + pS + pW + pE) * w) / max(1.0 + 4.0 * w, vec3(0.25)), mn, mx);
-	vec3 cSharp = pSharp / max(vec3(1.0) - pSharp, vec3(1e-4));
-	float highlightFade = 1.0 - smoothstep(1.1, 2.2, peakM);
-	return mix(cM, cSharp, highlightFade);
+	if(!enableAA) {
+		return cCas;
+	}
+
+	// 2. Perceptual Luma + Projective-Invariant Depth-Laplacian Silhouette Gate:
+	// Because 1/z is strictly affine linear across planar 3D triangles, |(dE+dW)-2*dM| / (1-dM) == 0 on all
+	// interior wall/tabard/chainmail textures (preserving 100% CAS sharpness!) while firing cleanly on every
+	// true 3D polygon silhouette, wooden beam corner, helmet rim, sword blade, and alpha-cutout grate/coif!
+	float lM = perceptualHdrLuma(cM);
+	float lN = perceptualHdrLuma(cN);
+	float lS = perceptualHdrLuma(cS);
+	float lW = perceptualHdrLuma(cW);
+	float lE = perceptualHdrLuma(cE);
+	float lMin = min(lM, min(min(lN, lS), min(lW, lE)));
+	float lMax = max(lM, max(max(lN, lS), max(lW, lE)));
+	float lRange = lMax - lMin;
+	float edgeThresh = max(0.048, lMax * 0.11);
+	if(lRange < edgeThresh) {
+		return cCas;
+	}
+
+	float dM = texture(u_depthTex, uv).r;
+	float geomEdge = 0.0;
+	if(dM > 1e-6 && dM < 0.99995) {
+		float dN = texture(u_depthTex, clamp(uv - vec2(0.0, invTex.y), uvMin, uvMax)).r;
+		float dS = texture(u_depthTex, clamp(uv + vec2(0.0, invTex.y), uvMin, uvMax)).r;
+		float dW = texture(u_depthTex, clamp(uv - vec2(invTex.x, 0.0), uvMin, uvMax)).r;
+		float dE = texture(u_depthTex, clamp(uv + vec2(invTex.x, 0.0), uvMin, uvMax)).r;
+		// Asymmetric step-depth discontinuity: 0 on flat grazing walls AND connected low-poly .ftl chest creases,
+		// large (>5.5% z jump) on every true 3D silhouette, beam corner, sword blade, and alpha-cutout grate/coif!
+		float dxMax = max(abs(dE - dM), abs(dW - dM));
+		float dxMin = min(abs(dE - dM), abs(dW - dM));
+		float dyMax = max(abs(dN - dM), abs(dS - dM));
+		float dyMin = min(abs(dN - dM), abs(dS - dM));
+		float relStep = max(dxMax - dxMin, dyMax - dyMin) / max(1.0 - dM, 1e-4);
+		geomEdge = smoothstep(0.050, 0.105, relStep);
+	}
+
+	float hdrExtremeEdge = smoothstep(0.52, 0.72, lRange);
+	float gate = max(geomEdge, hdrExtremeEdge);
+	if(gate <= 0.02) {
+		return cCas;
+	}
+
+	// 3. Confirmed 3D silhouette / cutout / HDR edge: fetch 4 corners for exact 3x3 Sobel edge tangent
+	vec3 cNW = max(texture(u_hdrTex, clamp(uv + vec2(-invTex.x, -invTex.y), uvMin, uvMax)).rgb, vec3(0.0));
+	vec3 cNE = max(texture(u_hdrTex, clamp(uv + vec2( invTex.x, -invTex.y), uvMin, uvMax)).rgb, vec3(0.0));
+	vec3 cSW = max(texture(u_hdrTex, clamp(uv + vec2(-invTex.x,  invTex.y), uvMin, uvMax)).rgb, vec3(0.0));
+	vec3 cSE = max(texture(u_hdrTex, clamp(uv + vec2( invTex.x,  invTex.y), uvMin, uvMax)).rgb, vec3(0.0));
+
+	float lNW = perceptualHdrLuma(cNW);
+	float lNE = perceptualHdrLuma(cNE);
+	float lSW = perceptualHdrLuma(cSW);
+	float lSE = perceptualHdrLuma(cSE);
+
+	float gradX = (lNE + 2.0 * lE + lSE) - (lNW + 2.0 * lW + lSW);
+	float gradY = (lSW + 2.0 * lS + lSE) - (lNW + 2.0 * lN + lNE);
+	vec2 dir = vec2(-gradY, gradX);
+	float dirReduce = max((lN + lS + lW + lE) * (0.25 * 0.125), 1.0 / 128.0);
+	float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+	dir = clamp(dir * rcpDirMin, vec2(-5.5), vec2(5.5)) * invTex;
+
+	// Karis tone-weighted tangent filter prevents bright HDR torches from eating thin dark iron bars/swords
+	vec3 cA1 = max(texture(u_hdrTex, clamp(uv + dir * (1.0 / 3.0 - 0.5), uvMin, uvMax)).rgb, vec3(0.0));
+	vec3 cA2 = max(texture(u_hdrTex, clamp(uv + dir * (2.0 / 3.0 - 0.5), uvMin, uvMax)).rgb, vec3(0.0));
+	vec3 pA = 0.5 * (cA1 / (1.0 + cA1) + cA2 / (1.0 + cA2));
+
+	vec3 cB1 = max(texture(u_hdrTex, clamp(uv - dir * 0.5, uvMin, uvMax)).rgb, vec3(0.0));
+	vec3 cB2 = max(texture(u_hdrTex, clamp(uv + dir * 0.5, uvMin, uvMax)).rgb, vec3(0.0));
+	vec3 pB = 0.5 * pA + 0.25 * (cB1 / (1.0 + cB1) + cB2 / (1.0 + cB2));
+
+	float lB = sqrt(max(dot(pB, vec3(0.2126, 0.7152, 0.0722)), 0.0));
+	vec3 pEdge = (lB < lMin || lB > lMax) ? pA : pB;
+
+	vec3 cAA = pEdge / max(vec3(1.0) - pEdge, vec3(1e-4));
+	float aaWeight = gate * smoothstep(edgeThresh * 0.85, edgeThresh * 1.35, lRange);
+	return mix(cCas, cAA, aaWeight);
 }
 
 void main() {
-	float casSharpness = clamp(u.screenSize.z - 1.0, 0.0, 1.0);
-	vec3 hdr = sampleHdrCAS(v_uv, casSharpness);
+	float casSharpness = u.aaParams.y;
+	bool enableAA = (u.aaParams.x > 0.5) && (u.screenSize.z >= 0.5);
+	vec2 invTex = (u.aaParams.z > 0.0 && u.aaParams.w > 0.0)
+	              ? u.aaParams.zw
+	              : (1.0 / vec2(max(textureSize(u_hdrTex, 0), ivec2(1))));
+	vec3 hdr = sampleHdrScene(v_uv, casSharpness, enableAA, invTex);
 
 	if(u.screenSize.z < 0.5) {
 		out_color = vec4(clamp(hdr, 0.0, 1.0), 1.0);

@@ -191,8 +191,10 @@ struct DdsHeaderParsed {
 	u32 height = 0;
 	u32 mipCount = 1;
 	u32 blockBytes = 0;
+	u32 miscFlags2 = 0;
 	SDL_GPUTextureFormat gpuFormat = SDL_GPU_TEXTUREFORMAT_INVALID;
 	bool isBc5 = false;
+	bool alphaOpaque = false;
 };
 
 u32 readLe32(const u8 * p) {
@@ -219,10 +221,13 @@ bool parseDdsDx10HeaderBytes(const u8 * hdr, size_t len, bool wantSrgb, DdsHeade
 		return false;
 	}
 	const u32 dxgiFmt = readLe32(hdr + 128);
+	const u32 miscFlags2 = readLe32(hdr + 144);
 	out = { };
 	out.width = w;
 	out.height = h;
 	out.mipCount = mips;
+	out.miscFlags2 = miscFlags2;
+	out.alphaOpaque = (miscFlags2 == 3u); // DDS_ALPHA_MODE_OPAQUE
 	switch(dxgiFmt) {
 		case 71u: // DXGI_FORMAT_BC1_UNORM
 		case 72u: // DXGI_FORMAT_BC1_UNORM_SRGB
@@ -263,7 +268,10 @@ bool inspectDdsFileHeader(const fs::path & diskPath, bool wantSrgb, DdsHeaderPar
 	return parseDdsDx10HeaderBytes(hdr, n, wantSrgb, out);
 }
 
-bool inspectPngOrImageHeader(const fs::path & diskPath, u32 & outW, u32 & outH) {
+bool inspectPngOrImageHeader(const fs::path & diskPath, u32 & outW, u32 & outH, bool * outOpaque = nullptr) {
+	if(outOpaque) {
+		*outOpaque = false;
+	}
 	fs::ifstream ifs(diskPath, fs::fstream::in | fs::fstream::binary);
 	if(!ifs.is_open()) {
 		return false;
@@ -271,9 +279,13 @@ bool inspectPngOrImageHeader(const fs::path & diskPath, u32 & outW, u32 & outH) 
 	u8 hdr[32];
 	const size_t n = size_t(fs::read(ifs, hdr, sizeof(hdr)).gcount());
 	static const u8 kPngSig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-	if(n >= 24 && std::memcmp(hdr, kPngSig, 8) == 0 && std::memcmp(hdr + 12, "IHDR", 4) == 0) {
+	if(n >= 26 && std::memcmp(hdr, kPngSig, 8) == 0 && std::memcmp(hdr + 12, "IHDR", 4) == 0) {
 		outW = readBe32(hdr + 16);
 		outH = readBe32(hdr + 20);
+		if(outOpaque) {
+			const u8 colorType = hdr[25];
+			*outOpaque = (colorType == 2u || colorType == 0u);
+		}
 		return outW > 0 && outH > 0;
 	}
 	return false;
@@ -537,6 +549,7 @@ bool SDLGpuTexture::tryRestoreFromResource() {
 	
 	const fs::path * albedoDisk = nullptr;
 	bool albedoIsDds = false;
+	bool pngHeaderOpaque = false;
 	DdsHeaderParsed albedoDds;
 	u32 w = 0, h = 0, mips = 1;
 	SDL_GPUTextureFormat gpuFmt = wantSrgb
@@ -562,19 +575,33 @@ bool SDLGpuTexture::tryRestoreFromResource() {
 	if(!albedoDisk) {
 		PakFile * pf = g_resources->getFile(m_filename);
 		const fs::path * dp = pf ? pf->diskPath() : nullptr;
-		if(!dp || !inspectPngOrImageHeader(*dp, w, h)) {
+		if(!dp || !inspectPngOrImageHeader(*dp, w, h, &pngHeaderOpaque)) {
 			return false;
 		}
 		albedoDisk = dp;
 		albedoIsDds = false;
 		mips = hasMipmaps() ? computeMipLevels(w, h) : 1u;
+	} else if(albedoDds.miscFlags2 == 0u && !(m_flags & Texture::OpaqueHint) && !isIntensity()) {
+		// Unstamped legacy .dds fallback: inspect sibling .png 26-byte IHDR if present
+		res::path pngRes(stem + ".png");
+		if(PakFile * pfPng = g_resources->getFile(pngRes)) {
+			if(const fs::path * dpPng = pfPng->diskPath()) {
+				u32 pw = 0, ph = 0;
+				inspectPngOrImageHeader(*dpPng, pw, ph, &pngHeaderOpaque);
+			}
+		}
 	}
+	
+	const bool isOpaque = !isIntensity()
+	                      && (((m_flags & Texture::OpaqueHint) != 0)
+	                          || (albedoIsDds && albedoDds.alphaOpaque)
+	                          || pngHeaderOpaque);
 	
 	destroy();
 	
 	m_size = Vec2i(s32(w), s32(h));
 	m_storedSize = m_size;
-	m_format = Image::Format_R8G8B8A8;
+	m_format = isOpaque ? Image::Format_R8G8B8 : Image::Format_R8G8B8A8;
 	m_mipLevels = mips;
 	m_isHardwareSrgb = wantSrgb;
 	m_prebakedMips = albedoIsDds;
@@ -979,6 +1006,12 @@ SDLGpuRenderer::SDLGpuRenderer(SDL_Window * window)
 	, m_dummyDefaultOrmTex(nullptr)
 	, m_dummyShadowDepthTex(nullptr)
 	, m_lightUniforms{}
+	, m_smoothedEnvSky(0.025f, 0.024f, 0.028f)
+	, m_smoothedEnvHorizon(0.024f, 0.022f, 0.022f)
+	, m_smoothedEnvGround(0.012f, 0.011f, 0.012f)
+	, m_prevEnvCamPos(0.f)
+	, m_prevEnvTicksMs(0)
+	, m_envProbeInitialized(false)
 	, m_prevShadowPositions{ Vec3f(0.f), Vec3f(0.f), Vec3f(0.f), Vec3f(0.f) }
 	, m_prevShadowCount(0)
 	, m_shadowSlotCache{}
@@ -1010,6 +1043,7 @@ SDLGpuRenderer::SDLGpuRenderer(SDL_Window * window)
 	, m_sceneCameraPos(0.f)
 	, m_in3DScene(false)
 	, m_sceneHadFog(false)
+	, m_sceneHadAntialiasing(false)
 	, m_hasRenderedOffscreen(false)
 { }
 
@@ -1413,7 +1447,7 @@ void SDLGpuRenderer::createShaders() {
 	                           SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
 	m_fsTonemap = loadShader(arx_tonemap_frag_spirv, sizeof(arx_tonemap_frag_spirv),
 	                         arx_tonemap_frag_msl, sizeof(arx_tonemap_frag_msl) - 1,
-	                         SDL_GPU_SHADERSTAGE_FRAGMENT, 5, 1);
+	                         SDL_GPU_SHADERSTAGE_FRAGMENT, 6, 1);
 	m_vsShadowSMY = loadShader(arx_shadow_smy_vert_spirv, sizeof(arx_shadow_smy_vert_spirv),
 	                           arx_shadow_smy_vert_msl, sizeof(arx_shadow_smy_vert_msl) - 1,
 	                           SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
@@ -2078,7 +2112,9 @@ void SDLGpuRenderer::SetFogParams(float fogStart, float fogEnd) {
 }
 
 void SDLGpuRenderer::SetAntialiasing(bool enable) {
-	ARX_UNUSED(enable);
+	if(enable && config.video.antialiasing && m_in3DScene) {
+		m_sceneHadAntialiasing = true;
+	}
 }
 
 void SDLGpuRenderer::SetFillMode(FillMode mode) {
@@ -2779,8 +2815,12 @@ void SDLGpuRenderer::gatherSceneLights() {
 	m_lightUniforms.cameraPosAndCount = glm::vec4(camPos.x, camPos.y, camPos.z, 0.f);
 	m_lightUniforms.pbrParams = glm::vec4(m_postProcessEnabled ? 1.f : 0.f, 0.92f, 1.10f,
 	                                      (m_postProcessEnabled && m_depthSampleable) ? 0.86f : 0.f);
-	float timeSec = float(SDL_GetTicks()) * 0.001f;
+	const u64 nowTicksMs = SDL_GetTicks();
+	float timeSec = float(nowTicksMs) * 0.001f;
 	m_lightUniforms.envTime = glm::vec4(timeSec, 1.f, 1.f, 2.0f);
+	m_lightUniforms.envSkyColor = glm::vec4(m_smoothedEnvSky, m_postProcessEnabled ? 1.f : 0.f);
+	m_lightUniforms.envHorizonColor = glm::vec4(m_smoothedEnvHorizon, 0.f);
+	m_lightUniforms.envGroundColor = glm::vec4(m_smoothedEnvGround, 0.f);
 	for(int s = 0; s < 4; s++) {
 		m_lightUniforms.shadowPosNear[s] = glm::vec4(0.f, 0.f, 0.f, 18.f);
 		m_lightUniforms.shadowFarEn[s] = glm::vec4(600.f, 0.f, -1.f, 0.f);
@@ -2892,6 +2932,9 @@ void SDLGpuRenderer::gatherSceneLights() {
 	}
 	
 	u32 count = 0;
+	glm::vec3 skyAcc(0.f), horAcc(0.f), grdAcc(0.f);
+	float skyW = 0.f, horW = 0.f, grdW = 0.f;
+	
 	for(u32 idx = 0; idx < u32(cands.size()); idx++) {
 		const Cand & c = cands[idx];
 		const EERIE_LIGHT * l = c.light;
@@ -2919,9 +2962,55 @@ void SDLGpuRenderer::gatherSceneLights() {
 			m_lightUniforms.shadowPosNear[slot] = glm::vec4(l->pos.x, l->pos.y, l->pos.z, zNear);
 			m_lightUniforms.shadowFarEn[slot] = glm::vec4(zFar, 1.f, float(count), c.isDynamic ? 1.f : 0.f);
 		}
+		
+		// Accumulate 3-zone hemispherical room radiance (Note: in Arx world coordinates, -Y is UP, +Y is DOWN!)
+		Vec3f rel = l->pos - camPos;
+		float dist = std::sqrt(glm::dot(rel, rel));
+		float probeRange = std::max(l->fallend * 1.55f, 260.f);
+		if(dist < probeRange) {
+			float prox = 1.f - dist / probeRange;
+			float w = prox * prox * std::clamp(l->intensity, 0.f, 2.2f);
+			float upDir = (dist > 1e-2f) ? std::clamp(-rel.y / dist, -1.f, 1.f) : 0.25f;
+			float wS = w * std::clamp(0.45f + 0.55f * upDir, 0.12f, 1.0f);
+			float wH = w * (1.0f - 0.50f * std::abs(upDir));
+			float wG = w * std::clamp(0.35f - 0.35f * upDir, 0.14f, 0.72f);
+			skyAcc += col * wS; skyW += wS;
+			horAcc += col * wH; horW += wH;
+			grdAcc += col * wG; grdW += wG;
+		}
+		
 		count++;
 	}
 	m_lightUniforms.cameraPosAndCount.w = float(count);
+	
+	// Build normalized 3-color room reflection probe (ceiling / corridor walls / floor bounce) + level atmosphere
+	glm::vec3 fogLin(
+		srgbChannelToLinear(float(m_fogColor.r) * (1.f / 255.f)),
+		srgbChannelToLinear(float(m_fogColor.g) * (1.f / 255.f)),
+		srgbChannelToLinear(float(m_fogColor.b) * (1.f / 255.f))
+	);
+	glm::vec3 targetSky = glm::vec3(0.024f, 0.028f, 0.036f) + fogLin * 0.45f
+	                    + (skyAcc / (0.80f + skyW * 0.85f)) * 0.48f;
+	glm::vec3 targetHor = glm::vec3(0.020f, 0.022f, 0.026f) + fogLin * 0.52f
+	                    + (horAcc / (0.80f + horW * 0.85f)) * 0.52f;
+	glm::vec3 targetGrd = glm::vec3(0.010f, 0.010f, 0.012f) + fogLin * 0.25f
+	                    + (grdAcc / (0.95f + grdW * 0.95f)) * 0.22f + targetHor * 0.15f;
+	
+	const float dtSec = (m_prevEnvTicksMs > 0 && nowTicksMs > m_prevEnvTicksMs)
+	                    ? std::min(0.25f, float(nowTicksMs - m_prevEnvTicksMs) * 0.001f)
+	                    : 0.016f;
+	m_prevEnvTicksMs = nowTicksMs;
+	const bool camTeleported = !m_envProbeInitialized || (glm::distance(camPos, m_prevEnvCamPos) > 380.f);
+	m_prevEnvCamPos = camPos;
+	const float alpha = camTeleported ? 1.f : std::clamp(dtSec * 4.8f, 0.03f, 1.f);
+	m_smoothedEnvSky = glm::mix(m_smoothedEnvSky, targetSky, alpha);
+	m_smoothedEnvHorizon = glm::mix(m_smoothedEnvHorizon, targetHor, alpha);
+	m_smoothedEnvGround = glm::mix(m_smoothedEnvGround, targetGrd, alpha);
+	m_envProbeInitialized = true;
+	
+	m_lightUniforms.envSkyColor = glm::vec4(m_smoothedEnvSky, 1.f);
+	m_lightUniforms.envHorizonColor = glm::vec4(m_smoothedEnvHorizon, 0.f);
+	m_lightUniforms.envGroundColor = glm::vec4(m_smoothedEnvGround, 0.f);
 }
 
 void SDLGpuRenderer::renderShadowAtlas(SDL_GPUCommandBuffer * cmdBuf) {
@@ -3367,16 +3456,23 @@ void SDLGpuRenderer::drawTonemapInPass(SDL_GPUCommandBuffer * cmdBuf, SDL_GPURen
 		return;
 	}
 	const bool subNative = (m_sceneWidth < width || m_sceneHeight < height);
-	const float modeFlag = subNative ? 1.65f : 1.0f;
+	const float casSharpness = subNative ? 0.65f : 0.18f;
+	const float modeFlag = 1.0f + casSharpness;
+	const bool enableEdgeAA = config.video.antialiasing && (m_sceneHadAntialiasing || m_postProcessEnabled);
+	const float invSceneW = 1.f / float(std::max<u32>(1u, m_sceneWidth));
+	const float invSceneH = 1.f / float(std::max<u32>(1u, m_sceneHeight));
 	TonemapUniforms tmU = { };
 	tmU.params = glm::vec4(1.04f, bloomStr, (aoTex != m_dummyWhiteTex) ? 0.38f : 0.f, m_gamma);
 	tmU.screenSize = glm::vec4(float(width), float(height), modeFlag, volStr);
-	SDL_GPUTextureSamplerBinding tmBind[5] = {
+	tmU.aaParams = glm::vec4(enableEdgeAA ? 1.f : 0.f, casSharpness, invSceneW, invSceneH);
+	SDL_GPUTexture * depthTex = (m_depthSampleable && m_depthTarget) ? m_depthTarget : m_dummyWhiteTex;
+	SDL_GPUTextureSamplerBinding tmBind[6] = {
 		{ m_hdrTarget, m_postLinearSampler },
 		{ aoTex, m_postLinearSampler },
 		{ bloomNear, m_postLinearSampler },
 		{ bloomWide, m_postLinearSampler },
-		{ volTex, m_postLinearSampler }
+		{ volTex, m_postLinearSampler },
+		{ depthTex, m_postNearestSampler }
 	};
 	SDL_BindGPUGraphicsPipeline(pass, m_pipeTonemap);
 	SDL_GPUViewport vp = { 0.f, 0.f, float(width), float(height), 0.f, 1.f };
@@ -3384,7 +3480,7 @@ void SDLGpuRenderer::drawTonemapInPass(SDL_GPUCommandBuffer * cmdBuf, SDL_GPURen
 	SDL_Rect sc = { 0, 0, int(width), int(height) };
 	SDL_SetGPUScissor(pass, &sc);
 	SDL_PushGPUFragmentUniformData(cmdBuf, 0, &tmU, sizeof(tmU));
-	SDL_BindGPUFragmentSamplers(pass, 0, tmBind, 5);
+	SDL_BindGPUFragmentSamplers(pass, 0, tmBind, 6);
 	SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
 }
 
@@ -3676,6 +3772,7 @@ void SDLGpuRenderer::resetFrameState() {
 	m_draws.clear();
 	m_commands.clear();
 	m_sceneHadFog = false;
+	m_sceneHadAntialiasing = false;
 }
 
 void SDLGpuRenderer::present() {

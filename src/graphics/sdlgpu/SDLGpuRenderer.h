@@ -320,6 +320,9 @@ private:
 		glm::vec4 cameraPosAndCount;
 		glm::vec4 pbrParams;
 		glm::vec4 envTime;
+		glm::vec4 envSkyColor;
+		glm::vec4 envHorizonColor;
+		glm::vec4 envGroundColor;
 		glm::vec4 shadowPosNear[4];
 		glm::vec4 shadowFarEn[4];
 		GpuLight lights[32];
@@ -355,6 +358,7 @@ private:
 	struct alignas(16) TonemapUniforms {
 		glm::vec4 params;
 		glm::vec4 screenSize;
+		glm::vec4 aaParams;
 	};
 	
 	struct ClearCmd {
@@ -527,6 +531,12 @@ private:
 	SDL_GPUTexture * m_dummyShadowDepthTex;
 	
 	LightUniforms m_lightUniforms;
+	glm::vec3 m_smoothedEnvSky;
+	glm::vec3 m_smoothedEnvHorizon;
+	glm::vec3 m_smoothedEnvGround;
+	Vec3f m_prevEnvCamPos;
+	u64 m_prevEnvTicksMs;
+	bool m_envProbeInitialized;
 	Vec3f m_prevShadowPositions[4];
 	int m_prevShadowCount;
 	ShadowSlotCache m_shadowSlotCache[4];
@@ -582,6 +592,7 @@ private:
 	Vec3f m_sceneCameraPos;
 	bool m_in3DScene;
 	bool m_sceneHadFog;
+	bool m_sceneHadAntialiasing;
 	bool m_hasRenderedOffscreen;
 	
 };
