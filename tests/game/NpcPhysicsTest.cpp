@@ -284,4 +284,13 @@ void NpcPhysicsTest::combatCameraAngularSpringDampingTest() {
 	}
 	CPPUNIT_ASSERT(peakPitch >= 0.5f && peakPitch <= 3.201f);
 	CPPUNIT_ASSERT_DOUBLES_EQUAL(0.0, double(ang.x), 1e-3);
+	
+	// Regression test: looking slightly up in Arx [0, 360) MAKEANGLE (e.g. 355 deg = -5 deg)
+	// must NEVER clamp to +89 deg (looking straight down at feet)!
+	const float upPitch = npc_physics::applyClampedArxCameraPitchDeg(355.f, -2.f);
+	CPPUNIT_ASSERT_DOUBLES_EQUAL(353.0, double(upPitch), 1e-3);
+	const float maxUpPitch = npc_physics::applyClampedArxCameraPitchDeg(301.f, -10.f);
+	CPPUNIT_ASSERT_DOUBLES_EQUAL(298.0, double(maxUpPitch), 1e-3);
+	const float downPitch = npc_physics::applyClampedArxCameraPitchDeg(20.f, 2.5f);
+	CPPUNIT_ASSERT_DOUBLES_EQUAL(22.5, double(downPitch), 1e-3);
 }

@@ -477,6 +477,16 @@ inline void stepCombatCameraAngularSpring(Vec3f & angleDeg, Vec3f & velDegPerSec
 	}
 }
 
+/*!
+ * Applies a signed pitch offset (deg) to an Arx MAKEANGLE [0, 360) camera pitch
+ * (where 0..74.9 is looking down and 301..360 is looking up) without wrapping 359° into +89°!
+ */
+[[nodiscard]] inline float applyClampedArxCameraPitchDeg(float baseArxPitchDeg, float deltaPitchDeg) noexcept {
+	const float signedBase = signedAngleDiffDeg(0.f, MAKEANGLE(baseArxPitchDeg));
+	const float clampedSigned = glm::clamp(signedBase + deltaPitchDeg, -62.f, 78.f);
+	return MAKEANGLE(clampedSigned);
+}
+
 } // namespace npc_physics
 
 #endif // ARX_GAME_NPC_NPCPHYSICSMATH_H

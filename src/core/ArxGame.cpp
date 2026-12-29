@@ -80,6 +80,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "game/NPC.h"
 #include "game/Player.h"
 #include "game/Spells.h"
+#include "game/npc/NpcPhysicsMath.h"
 #include "game/effect/ParticleSystems.h"
 #include "game/effect/Quake.h"
 #include "game/magic/Precast.h"
@@ -1619,9 +1620,12 @@ void ArxGame::updateFirstPersonCamera() {
 		g_playerCameraStablePos.y += camOffsetY;
 		
 		const Anglef combatPunch = updatePlayerCombatCameraAngles(frameDtSec);
-		g_playerCamera.angle.setPitch(glm::clamp(g_playerCamera.angle.getPitch() + combatPunch.getPitch(), -89.f, 89.f));
-		g_playerCamera.angle.setYaw(MAKEANGLE(g_playerCamera.angle.getYaw() + combatPunch.getYaw()));
-		g_playerCamera.angle.setRoll(combatPunch.getRoll());
+		if(combatPunch != Anglef()) {
+			g_playerCamera.angle.setPitch(
+				npc_physics::applyClampedArxCameraPitchDeg(g_playerCamera.angle.getPitch(), combatPunch.getPitch()));
+			g_playerCamera.angle.setYaw(MAKEANGLE(g_playerCamera.angle.getYaw() + combatPunch.getYaw()));
+			g_playerCamera.angle.setRoll(MAKEANGLE(g_playerCamera.angle.getRoll() + combatPunch.getRoll()));
+		}
 	}
 	
 }
