@@ -448,8 +448,8 @@ void SDL3InputBackend::updateGamepad(float dtSec) {
 			if(dx != 0 || dy != 0) {
 				m_gpCursorFrac.x -= float(dx);
 				m_gpCursorFrac.y -= float(dy);
-				const int nx = glm::clamp(cursorAbs.x + dx, 0, std::max(0, winSize.x - 1));
-				const int ny = glm::clamp(cursorAbs.y + dy, 0, std::max(0, winSize.y - 1));
+				const int nx = glm::clamp(int(cursorAbs.x) + dx, 0, std::max<int>(0, int(winSize.x) - 1));
+				const int ny = glm::clamp(int(cursorAbs.y) + dy, 0, std::max<int>(0, int(winSize.y) - 1));
 				setAbsoluteMouseCoords(nx, ny);
 				cursorInWindow = true;
 			}

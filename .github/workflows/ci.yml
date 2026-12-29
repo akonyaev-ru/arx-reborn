@@ -163,6 +163,7 @@ jobs:
           -DBUILD_TESTS=ON \
           -DWITH_SDL=3 \
           -DWERROR=OFF \
+          -DICON_TYPE=none \
           -DBUILD_CRASHHANDLER=OFF \
           -DBUILD_CRASHREPORTER=OFF \
           -DBUILD_PROFILER=OFF \
