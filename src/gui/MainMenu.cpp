@@ -1186,6 +1186,17 @@ public:
 		}
 		
 		{
+			const bool isRu = (config.interface.language.compare(0, 2, "ru") == 0);
+			std::string_view label = isRu ? "Удобства ремастера" : "Remaster QoL";
+			auto cb = std::make_unique<CheckboxWidget>(checkboxSize(), hFontMenu, label);
+			cb->setChecked(config.interface.remasterQoL);
+			cb->stateChanged = [](bool checked) noexcept {
+				config.interface.remasterQoL = checked;
+			};
+			addCenter(std::move(cb));
+		}
+		
+		{
 			std::string_view label = getLocalised("system_menus_options_interface_limit_speech_width");
 			auto cb = std::make_unique<CheckboxWidget>(checkboxSize(), hFontMenu, label);
 			cb->setChecked(config.interface.limitSpeechWidth);

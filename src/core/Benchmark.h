@@ -41,6 +41,9 @@ enum Status {
  */
 void begin(Status status);
 
+//! Called after a frame (3D + 2D HUD/menu) has been recorded and before presentation
+void onFrameRendered();
+
 //! End the current benchmark
 void shutdown();
 

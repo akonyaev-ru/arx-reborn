@@ -41,7 +41,9 @@
 #include "game/magic/Precast.h"
 
 #include "graphics/Draw.h"
+#include "graphics/DrawLine.h"
 #include "graphics/Renderer.h"
+#include "graphics/font/Font.h"
 #include "graphics/particle/ParticleEffects.h"
 #include "graphics/data/TextureContainer.h"
 
@@ -50,9 +52,11 @@
 #include "gui/Interface.h"
 #include "gui/Notification.h"
 #include "gui/Speech.h"
+#include "gui/Text.h"
 #include "gui/book/Book.h"
 #include "gui/hud/HudCommon.h"
 #include "gui/hud/PlayerInventory.h"
+#include "gui/hud/RemasterQoL.h"
 #include "gui/hud/SecondaryInventory.h"
 
 #include "input/Input.h"
@@ -883,32 +887,53 @@ void ScreenArrows::draw() {
 }
 
 
-void PrecastSpellsGui::PrecastSpellIconSlot::update(const Rectf & rect, TextureContainer * tc, Color color, PrecastHandle precastIndex) {
+void PrecastSpellsGui::PrecastSpellIconSlot::update(const Rectf & rect, TextureContainer * tc, Color color,
+                                                    PrecastHandle precastIndex, std::string hotkey,
+                                                    float manaCost, bool affordable, bool launching) {
 	m_rect = rect;
 	m_tc = tc;
 	m_color = color;
 	m_precastIndex = precastIndex;
+	m_hotkey = std::move(hotkey);
+	m_manaCost = manaCost;
+	m_affordable = affordable;
+	m_launching = launching;
+	m_hovered = false;
 }
 
-void PrecastSpellsGui::PrecastSpellIconSlot::updateInput() {
+bool PrecastSpellsGui::PrecastSpellIconSlot::updateInput() {
 	
 	if(m_rect.contains(Vec2f(DANAEMouse))) {
 		
+		m_hovered = true;
 		cursorSetInteraction();
 		
 		if(eeMouseUp1() && g_precast[m_precastIndex].typ >= 0) {
-			notification_add(std::string(spellicons[g_precast[m_precastIndex].typ].name));
+			std::string text(spellicons[g_precast[m_precastIndex].typ].name);
+			if(config.interface.remasterQoL && m_manaCost > 0.f) {
+				const bool isRu = (config.interface.language.compare(0, 2, "ru") == 0);
+				text += " (";
+				text += std::to_string(int(std::ceil(m_manaCost)));
+				text += isRu ? " маны)" : " mana)";
+			}
+			notification_add(std::move(text));
 		}
 		
 		if(eeMouseDoubleClick1()) {
 			ARX_SPELLS_Precast_Launch(m_precastIndex);
 		}
 		
+		if(config.interface.remasterQoL && eeMouseDown2()) {
+			return true;
+		}
+		
 	}
+	
+	return false;
 	
 }
 
-void PrecastSpellsGui::PrecastSpellIconSlot::draw() const {
+void PrecastSpellsGui::PrecastSpellIconSlot::drawVanilla() const {
 	EERIEDrawBitmap(m_rect, 0.01f, m_tc, m_color);
 }
 
@@ -922,7 +947,12 @@ bool PrecastSpellsGui::isVisible() {
 
 void PrecastSpellsGui::updateRect(const Rectf & parent) {
 	
-	Vec2f size = m_iconSize * Vec2f(g_precast.size(), 1);
+	const float slotGap = config.interface.remasterQoL ? 6.f : 0.f;
+	const float count = float(g_precast.size());
+	const float totalWidth = count > 0.f
+	                         ? (count * m_iconSize.x + (count - 1.f) * slotGap)
+	                         : 0.f;
+	Vec2f size(totalWidth, m_iconSize.y);
 	
 	m_rect = createChild(parent, Anchor_BottomRight, size * m_scale, Anchor_BottomLeft);
 	
@@ -942,45 +972,148 @@ void PrecastSpellsGui::update() {
 	float intensity = 1.f - PULSATE * 0.5f;
 	intensity = glm::clamp(intensity, 0.f, 1.f);
 	
+	const float slotGap = config.interface.remasterQoL ? 6.f : 0.f;
+	const float playerSpellLevel = player.spellLevel();
+	PrecastHandle pendingRemove;
+	
 	for(PrecastHandle handle : g_precast.handles()) {
 		
 		const PRECAST_STRUCT & precastSlot = g_precast[handle];
 		
 		float val = intensity;
+		bool launching = false;
 		
 		if(precastSlot.launch_time > 0 && g_gameTime.now() >= precastSlot.launch_time) {
+			launching = true;
 			val *= (1.f - std::min((g_gameTime.now() - precastSlot.launch_time) / 1s, 1.f));
 		}
 		
-		Color color = Color::rgb(0, val * 0.5f, val);
-		
-		Rectf childRect = createChild(m_rect, Anchor_BottomLeft, m_iconSize * m_scale, Anchor_BottomLeft);
-		childRect.move(size_t(handle) * m_iconSize.x * m_scale, 0);
-		
 		SpellType typ = precastSlot.typ;
+		const bool noMana = (precastSlot.flags & SPELLCAST_FLAG_NOMANA) != 0;
+		const float manaCost = noMana ? 0.f : ARX_SPELLS_GetManaCost(typ, playerSpellLevel);
+		const bool affordable = noMana || (player.manaPool.current >= manaCost);
+		
+		Color color = Color::rgb(0, val * 0.5f, val);
+		if(config.interface.remasterQoL) {
+			if(launching) {
+				const float glow = std::max(val, 0.45f);
+				color = Color::rgb(glow, glow * 0.90f, glow * 0.42f);
+			} else if(affordable) {
+				color = Color::rgb(val * 0.16f, val * 0.72f, val);
+			} else {
+				color = Color::rgb(val * 0.62f, val * 0.20f, val * 0.20f);
+			}
+		}
+		
+		const size_t idx = size_t(handle);
+		Rectf childRect = createChild(m_rect, Anchor_BottomLeft, m_iconSize * m_scale, Anchor_BottomLeft);
+		childRect.move(float(idx) * (m_iconSize.x + slotGap) * m_scale, 0);
 		
 		TextureContainer * tc = spellicons[typ].tc;
 		arx_assert(tc);
 		
-		PrecastSpellIconSlot icon;
-		icon.update(childRect, tc, color, handle);
-		
-		if(!(player.Interface & INTER_COMBATMODE)) {
-			icon.updateInput();
+		std::string hotkey;
+		if(config.interface.remasterQoL) {
+			const ControlAction action = ControlAction(CONTROLS_CUST_PRECAST1 + std::min(idx, size_t(2)));
+			const InputKeyId keyId = config.actions[action].key[0];
+			const std::string rawName = (keyId != -1) ? Input::getKeyName(keyId) : std::string();
+			hotkey = remaster_qol::formatPrecastHotkeyBadge(rawName, idx);
 		}
 		
-		m_icons.push_back(icon);
+		PrecastSpellIconSlot icon;
+		icon.update(childRect, tc, color, handle, std::move(hotkey), manaCost, affordable, launching);
 		
+		if(!(player.Interface & INTER_COMBATMODE)) {
+			if(icon.updateInput() && !pendingRemove) {
+				pendingRemove = handle;
+			}
+		}
+		
+		m_icons.push_back(std::move(icon));
+		
+	}
+	
+	if(pendingRemove) {
+		ARX_SPELLS_Precast_Remove(pendingRemove);
 	}
 	
 }
 
 void PrecastSpellsGui::draw() {
 	
-	UseRenderState state(render2D().blendAdditive());
+	if(m_icons.empty()) {
+		return;
+	}
 	
-	for(PrecastSpellIconSlot & slot : m_icons) {
-		slot.draw();
+	if(!config.interface.remasterQoL) {
+		UseRenderState state(render2D().blendAdditive());
+		for(const PrecastSpellIconSlot & slot : m_icons) {
+			slot.drawVanilla();
+		}
+		return;
+	}
+	
+	const float pad = 2.f * m_scale;
+	
+	// Pass 1: subtle dark quick-slot frame + affordability / hover border
+	{
+		UseRenderState state(render2D().blend(BlendSrcAlpha, BlendInvSrcAlpha));
+		for(const PrecastSpellIconSlot & slot : m_icons) {
+			Rectf frame(slot.m_rect.left - pad, slot.m_rect.top - pad,
+			            slot.m_rect.right + pad, slot.m_rect.bottom + pad);
+			const Color bgTop(10, 14, 22, 185);
+			const Color bgBot(6, 9, 15, 205);
+			EERIEDrawFill2DRectDegrad(frame.topLeft(), frame.bottomRight(), 0.012f, bgTop, bgBot);
+			
+			Color borderColor = Color(78, 170, 225, 190);
+			if(slot.m_launching || slot.m_hovered) {
+				borderColor = Color(245, 212, 118, 235);
+			} else if(!slot.m_affordable) {
+				borderColor = Color(195, 72, 72, 195);
+			}
+			drawLineRectangle(frame, 0.008f, borderColor);
+		}
+	}
+	
+	// Pass 2: spell icon with additive glow
+	{
+		UseRenderState state(render2D().blendAdditive());
+		for(const PrecastSpellIconSlot & slot : m_icons) {
+			slot.drawVanilla();
+		}
+	}
+	
+	// Pass 3: crisp compact keycap badge centered directly above each slot (never clipped at bottom edge)
+	Font * badgeFont = hFontDebug ? hFontDebug : (hFontInGame ? hFontInGame : hFontControls);
+	if(badgeFont) {
+		UseRenderState state(render2D().blend(BlendSrcAlpha, BlendInvSrcAlpha));
+		const float lineH = float(badgeFont->getLineHeight());
+		for(const PrecastSpellIconSlot & slot : m_icons) {
+			if(slot.m_hotkey.empty()) {
+				continue;
+			}
+			const Font::TextSize ts = badgeFont->getTextSize(slot.m_hotkey);
+			const float textW = float(ts.width());
+			const float glyphH = std::max(float(badgeFont->getSize()), lineH * 0.68f);
+			const float pillH = glyphH + 8.f;
+			const float pillW = std::max(textW + 12.f, pillH);
+			const float cx = (slot.m_rect.left + slot.m_rect.right) * 0.5f;
+			const float pillBottom = slot.m_rect.top - pad - 3.f;
+			Rectf pill(cx - pillW * 0.5f, pillBottom - pillH,
+			           cx + pillW * 0.5f, pillBottom);
+			
+			const Color pillBg(8, 11, 16, 225);
+			EERIEDrawFill2DRectDegrad(pill.topLeft(), pill.bottomRight(), 0.007f, pillBg, pillBg);
+			const Color pillBorder = slot.m_launching ? Color(245, 212, 118, 225)
+			                       : (slot.m_affordable ? Color(108, 185, 230, 195) : Color(195, 78, 78, 195));
+			drawLineRectangle(pill, 0.006f, pillBorder);
+			
+			const Color textCol = slot.m_launching ? Color(255, 232, 138)
+			                    : (slot.m_affordable ? Color(240, 244, 248) : Color(235, 128, 128));
+			const int textX = int(std::round(cx - textW * 0.5f)) - ts.start();
+			const int textY = int(std::round(pill.top + (pillH - lineH) * 0.5f));
+			badgeFont->draw(textX, textY, slot.m_hotkey, textCol);
+		}
 	}
 	
 }
@@ -1221,6 +1354,11 @@ StealthGauge::StealthGauge()
 	: m_texture(nullptr)
 	, m_visible(false)
 	, m_size(32.f, 32.f)
+	, m_smoothedExposure(0.f)
+	, m_hasSmoothedExposure(false)
+	, m_hiddenState(false)
+	, m_torchExposed(false)
+	, m_invisibleState(false)
 { }
 
 void StealthGauge::init() {
@@ -1244,7 +1382,12 @@ void StealthGauge::update() {
 	
 	m_visible = false;
 	
-	if(!cinematicBorder.isActive()) {
+	if(cinematicBorder.isActive()) {
+		m_hasSmoothedExposure = false;
+		return;
+	}
+	
+	if(!config.interface.remasterQoL) {
 		float v = GetPlayerStealth();
 		
 		if(CURRENT_PLAYER_COLOR < v) {
@@ -1260,7 +1403,36 @@ void StealthGauge::update() {
 			
 			m_visible = true;
 		}
+		return;
 	}
+	
+	const bool isSneaking = (player.m_currentMovement & (PLAYER_MOVE_STEALTH | PLAYER_CROUCH)) != 0;
+	const float playerInvis = entities.player() ? entities.player()->invisibility : 0.f;
+	const remaster_qol::StealthExposureState state = remaster_qol::computeStealthExposure(
+		CURRENT_PLAYER_COLOR, GetPlayerStealth(), isSneaking, player.torch != nullptr, playerInvis);
+	
+	if(!state.visible) {
+		m_hasSmoothedExposure = false;
+		return;
+	}
+	
+	const float dtSec = std::clamp(toMsf(g_platformTime.lastFrameDuration()) * 0.001f, 0.001f, 0.1f);
+	if(!m_hasSmoothedExposure) {
+		m_smoothedExposure = state.exposure;
+		m_hasSmoothedExposure = true;
+	} else {
+		const float alpha = 1.f - std::exp(-dtSec * 12.f);
+		m_smoothedExposure += (state.exposure - m_smoothedExposure) * alpha;
+	}
+	
+	m_hiddenState = state.hidden;
+	m_torchExposed = state.torchExposed;
+	m_invisibleState = state.invisible;
+	
+	remaster_qol::StealthExposureState displayState = state;
+	displayState.exposure = m_smoothedExposure;
+	m_color = remaster_qol::stealthExposureColor(displayState, PULSATE);
+	m_visible = true;
 }
 
 void StealthGauge::draw() {
@@ -1269,9 +1441,53 @@ void StealthGauge::draw() {
 		return;
 	}
 	
-	UseRenderState state(render2D().blendAdditive());
+	if(!config.interface.remasterQoL) {
+		UseRenderState state(render2D().blendAdditive());
+		EERIEDrawBitmap(m_rect, 0.01f, m_texture, m_color);
+		return;
+	}
 	
-	EERIEDrawBitmap(m_rect, 0.01f, m_texture, m_color);
+	// Subtle dark backing plate so Light Gem remains readable against bright stone floors
+	{
+		UseRenderState state(render2D().blend(BlendSrcAlpha, BlendInvSrcAlpha));
+		const float pad = 2.f * m_scale;
+		Rectf plate(m_rect.left - pad, m_rect.top - pad, m_rect.right + pad, m_rect.bottom + pad);
+		const Color bgTop(8, 12, 18, 150);
+		const Color bgBot(6, 9, 14, 175);
+		EERIEDrawFill2DRectDegrad(plate.topLeft(), plate.bottomRight(), 0.012f, bgTop, bgBot);
+		
+		Color frameCol = m_invisibleState ? Color(110, 210, 255, 195)
+		               : (m_hiddenState ? Color(86, 178, 224, 170) : Color(245, 166, 66, 215));
+		drawLineRectangle(plate, 0.009f, frameCol);
+	}
+	
+	{
+		UseRenderState state(render2D().blendAdditive());
+		EERIEDrawBitmap(m_rect, 0.01f, m_texture, m_color);
+	}
+	
+	// Compact continuous Light Gem exposure bar with 50% detection-threshold notch
+	{
+		UseRenderState state(render2D().blend(BlendSrcAlpha, BlendInvSrcAlpha));
+		const float pad = 2.f * m_scale;
+		const float barTop = m_rect.bottom + pad + 2.f * m_scale;
+		const float barH = std::max(5.f * m_scale, 5.f);
+		Rectf barRect(m_rect.left - pad, barTop, m_rect.right + pad, barTop + barH);
+		
+		const Color barBg(10, 12, 16, 220);
+		EERIEDrawFill2DRectDegrad(barRect.topLeft(), barRect.bottomRight(), 0.008f, barBg, barBg);
+		
+		const float fillRatio = m_invisibleState ? 0.14f : std::clamp(m_smoothedExposure, 0.06f, 1.f);
+		const float fillRight = barRect.left + barRect.width() * fillRatio;
+		EERIEDrawFill2DRectDegrad(barRect.topLeft(), Vec2f(fillRight, barRect.bottom), 0.007f, m_color, m_color);
+		
+		// Crisp detection threshold marker at 50%
+		const float midX = (barRect.left + barRect.right) * 0.5f;
+		drawLine(Vec2f(midX, barRect.top - 1.f), Vec2f(midX, barRect.bottom + 1.f), 0.005f, Color(245, 248, 255, 220));
+		
+		const Color borderCol = m_hiddenState ? Color(120, 185, 225, 190) : Color(255, 188, 86, 220);
+		drawLineRectangle(barRect, 0.006f, borderCol);
+	}
 }
 
 bool PLAYER_INTERFACE_SHOW = true;

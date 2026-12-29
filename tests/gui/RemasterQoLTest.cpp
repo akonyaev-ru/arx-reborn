@@ -1,0 +1,108 @@
+/*
+ * Copyright 2026 Arx Reborn Team
+ *
+ * This file is part of Arx Reborn (based on Arx Libertatis).
+ *
+ * Arx Reborn is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Arx Reborn is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Arx Reborn.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include "gui/RemasterQoLTest.h"
+
+#include "gui/hud/RemasterQoL.h"
+
+CPPUNIT_TEST_SUITE_REGISTRATION(RemasterQoLTest);
+
+void RemasterQoLTest::stealthExposureCurveAndThresholdTest() {
+	using namespace remaster_qol;
+	
+	const float threshold = 22.f; // GetPlayerStealth() with 70 stealth
+	
+	// Standing in bright light, not sneaking -> HUD unobtrusive (hidden)
+	const StealthExposureState brightIdle = computeStealthExposure(40.f, threshold, false, false, 0.f);
+	CPPUNIT_ASSERT(!brightIdle.visible);
+	CPPUNIT_ASSERT(!brightIdle.hidden);
+	CPPUNIT_ASSERT(brightIdle.exposure > 0.5f);
+	
+	// Standing in shadow, even without sneaking -> visible and hidden (< 0.5)
+	const StealthExposureState shadowIdle = computeStealthExposure(10.f, threshold, false, false, 0.f);
+	CPPUNIT_ASSERT(shadowIdle.visible);
+	CPPUNIT_ASSERT(shadowIdle.hidden);
+	CPPUNIT_ASSERT(shadowIdle.exposure >= 0.f && shadowIdle.exposure < 0.49f);
+	
+	// Sneaking across threshold -> stays visible continuously, crosses 0.5 cleanly
+	const StealthExposureState sneakBelow = computeStealthExposure(21.5f, threshold, true, false, 0.f);
+	const StealthExposureState sneakAbove = computeStealthExposure(22.5f, threshold, true, false, 0.f);
+	CPPUNIT_ASSERT(sneakBelow.visible && sneakBelow.hidden && sneakBelow.exposure < 0.5f);
+	CPPUNIT_ASSERT(sneakAbove.visible && !sneakAbove.hidden && sneakAbove.exposure > 0.5f);
+	
+	// Lit torch overrides shadow cover completely
+	const StealthExposureState torchSneak = computeStealthExposure(2.f, threshold, true, true, 0.f);
+	CPPUNIT_ASSERT(torchSneak.visible);
+	CPPUNIT_ASSERT(!torchSneak.hidden);
+	CPPUNIT_ASSERT(torchSneak.torchExposed);
+	CPPUNIT_ASSERT_DOUBLES_EQUAL(1.0, double(torchSneak.exposure), 1e-4);
+	
+	// Invisibility forces hidden=true, exposure=0, visible=true
+	const StealthExposureState invis = computeStealthExposure(60.f, threshold, false, true, 1.f);
+	CPPUNIT_ASSERT(invis.visible);
+	CPPUNIT_ASSERT(invis.hidden);
+	CPPUNIT_ASSERT(invis.invisible);
+	CPPUNIT_ASSERT_DOUBLES_EQUAL(0.0, double(invis.exposure), 1e-4);
+	
+	// Colors distinguish shadow (cool blue > red) vs exposed (warm red > blue)
+	const Color shadowCol = stealthExposureColor(shadowIdle);
+	const Color litCol = stealthExposureColor(sneakAbove);
+	CPPUNIT_ASSERT(shadowCol.b > shadowCol.r);
+	CPPUNIT_ASSERT(litCol.r > litCol.b);
+}
+
+void RemasterQoLTest::keyClassNameAndDoorSpecMatchingTest() {
+	using namespace remaster_qol;
+	
+	// Real Arx key classes
+	CPPUNIT_ASSERT(isKeyItemClassName("key_base"));
+	CPPUNIT_ASSERT(isKeyItemClassName("key_bank"));
+	CPPUNIT_ASSERT(isKeyItemClassName("key_oliverquest"));
+	CPPUNIT_ASSERT(isKeyItemClassName("mauld_key"));
+	CPPUNIT_ASSERT(isKeyItemClassName("dissident_key"));
+	CPPUNIT_ASSERT(isKeyItemClassName("KEY_CRYPT"));
+	
+	// Excluded classes (keyrings handled via g_playerKeyring, non-keys never matched)
+	CPPUNIT_ASSERT(!isKeyItemClassName("keyring"));
+	CPPUNIT_ASSERT(!isKeyItemClassName("keyring_3key"));
+	CPPUNIT_ASSERT(!isKeyItemClassName("lockpicks"));
+	CPPUNIT_ASSERT(!isKeyItemClassName("monkey"));
+	CPPUNIT_ASSERT(!isKeyItemClassName("turkey"));
+	CPPUNIT_ASSERT(!isKeyItemClassName(""));
+	
+	// Door £key spec matching (exact, multi-key ISIN, case-insensitive, prefix-safe)
+	CPPUNIT_ASSERT(matchesDoorKeySpec("key_base_0015", "key_base_0015"));
+	CPPUNIT_ASSERT(matchesDoorKeySpec("KEY_BASE_0015", "key_base_0015"));
+	CPPUNIT_ASSERT(matchesDoorKeySpec("key_base_0012 key_base_0015", "key_base_0015"));
+	CPPUNIT_ASSERT(!matchesDoorKeySpec("key_base_00150", "key_base_0015"));
+	CPPUNIT_ASSERT(!matchesDoorKeySpec("NOKEY", "key_base_0015"));
+	CPPUNIT_ASSERT(!matchesDoorKeySpec("none", "key_base_0015"));
+	CPPUNIT_ASSERT(!matchesDoorKeySpec("", "key_base_0015"));
+}
+
+void RemasterQoLTest::precastHotkeyBadgeFormattingTest() {
+	using namespace remaster_qol;
+	
+	CPPUNIT_ASSERT_EQUAL(std::string("1"), formatPrecastHotkeyBadge("1", 0));
+	CPPUNIT_ASSERT_EQUAL(std::string("2"), formatPrecastHotkeyBadge("kp_2", 1));
+	CPPUNIT_ASSERT_EQUAL(std::string("3"), formatPrecastHotkeyBadge("Numpad 3", 2));
+	CPPUNIT_ASSERT_EQUAL(std::string("F1"), formatPrecastHotkeyBadge("f1", 0));
+	CPPUNIT_ASSERT_EQUAL(std::string("2"), formatPrecastHotkeyBadge("---", 1));
+	CPPUNIT_ASSERT_EQUAL(std::string("3"), formatPrecastHotkeyBadge("Space", 2));
+}

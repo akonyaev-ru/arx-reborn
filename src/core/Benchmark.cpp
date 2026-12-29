@@ -55,6 +55,7 @@ static const char * const g_names[] = {
 static bool g_enabled = false;
 static PlatformDuration g_timeLimit = 0;
 static std::string g_screenshotPath;
+static bool g_screenshotPending = false;
 static bool g_screenshotSaved = false;
 static Status g_currentStatus = None;
 static PlatformInstant g_startTime = 0;
@@ -252,17 +253,32 @@ void begin(Status status) {
 	}
 	
 	if(g_timeLimit != PlatformDuration::max() && activeElapsed >= g_timeLimit) {
-		if(!g_screenshotPath.empty() && !g_screenshotSaved && GRenderer && GRenderer->isInitialized()) {
-			Image img;
-			if(GRenderer->getSnapshot(img) && img.save(fs::path(g_screenshotPath))) {
-				LogInfo << "Saved benchmark screenshot to " << g_screenshotPath;
-			} else {
-				LogWarning << "Failed to save benchmark screenshot to " << g_screenshotPath;
-			}
-			g_screenshotSaved = true;
+		if(!g_screenshotPath.empty() && !g_screenshotSaved) {
+			g_screenshotPending = true;
+			return;
 		}
 		mainApp->quit();
 	}
+	
+}
+
+void onFrameRendered() {
+	
+	if(!g_enabled || !g_screenshotPending || g_screenshotSaved) {
+		return;
+	}
+	
+	g_screenshotPending = false;
+	if(GRenderer && GRenderer->isInitialized()) {
+		Image img;
+		if(GRenderer->getSnapshot(img) && img.save(fs::path(g_screenshotPath))) {
+			LogInfo << "Saved benchmark screenshot to " << g_screenshotPath;
+		} else {
+			LogWarning << "Failed to save benchmark screenshot to " << g_screenshotPath;
+		}
+	}
+	g_screenshotSaved = true;
+	mainApp->quit();
 	
 }
 

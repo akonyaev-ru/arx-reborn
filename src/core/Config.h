@@ -158,6 +158,7 @@ public:
 		std::string language;
 		
 		bool showCrosshair;
+		bool remasterQoL;
 		
 		bool limitSpeechWidth;
 		CinematicWidescreenMode cinematicWidescreenMode;

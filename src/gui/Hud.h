@@ -271,13 +271,19 @@ class PrecastSpellsGui : public HudItem {
 	struct PrecastSpellIconSlot {
 		
 		Rectf m_rect;
-		TextureContainer * m_tc;
+		TextureContainer * m_tc = nullptr;
 		Color m_color;
 		PrecastHandle m_precastIndex;
+		std::string m_hotkey;
+		float m_manaCost = 0.f;
+		bool m_affordable = true;
+		bool m_launching = false;
+		bool m_hovered = false;
 		
-		void update(const Rectf & rect, TextureContainer * tc, Color color, PrecastHandle precastIndex);
-		void updateInput();
-		void draw() const;
+		void update(const Rectf & rect, TextureContainer * tc, Color color, PrecastHandle precastIndex,
+		            std::string hotkey, float manaCost, bool affordable, bool launching);
+		bool updateInput();
+		void drawVanilla() const;
 		
 	};
 	
@@ -361,6 +367,11 @@ class StealthGauge : public HudItem {
 	bool m_visible;
 	Color m_color;
 	Vec2f m_size;
+	float m_smoothedExposure;
+	bool m_hasSmoothedExposure;
+	bool m_hiddenState;
+	bool m_torchExposed;
+	bool m_invisibleState;
 	
 public:
 	StealthGauge();

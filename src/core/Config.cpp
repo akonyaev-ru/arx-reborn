@@ -100,6 +100,7 @@ constexpr const bool
 	viewBobbing = true,
 	screenShake = true,
 	showCrosshair = true,
+	remasterQoL = true,
 	antialiasing = true,
 	colorkeyAntialiasing = true,
 	limitSpeechWidth = true,
@@ -240,6 +241,7 @@ constexpr const std::string_view
 // Interface options
 constexpr const std::string_view
 	showCrosshair = "show_crosshair",
+	remasterQoL = "remaster_qol",
 	limitSpeechWidth = "limit_speech_width",
 	cinematicWidescreenMode = "cinematic_widescreen_mode",
 	hudScale = "hud_scale",
@@ -503,6 +505,7 @@ bool Config::save() {
 	// interface
 	writer.beginSection(Section::Interface);
 	writer.writeKey(Key::showCrosshair, interface.showCrosshair);
+	writer.writeKey(Key::remasterQoL, interface.remasterQoL);
 	writer.writeKey(Key::limitSpeechWidth, interface.limitSpeechWidth);
 	writer.writeKey(Key::cinematicWidescreenMode, int(interface.cinematicWidescreenMode));
 	writer.writeKey(Key::hudScale, interface.hudScale);
@@ -641,6 +644,7 @@ bool Config::init(const fs::path & file) {
 	// Get interface settings
 	bool oldCrosshair = reader.getKey(Section::Video, Key::showCrosshair, Default::showCrosshair);
 	interface.showCrosshair = reader.getKey(Section::Interface, Key::showCrosshair, oldCrosshair);
+	interface.remasterQoL = reader.getKey(Section::Interface, Key::remasterQoL, Default::remasterQoL);
 	interface.limitSpeechWidth = reader.getKey(Section::Interface, Key::limitSpeechWidth, Default::limitSpeechWidth);
 	int cinematicMode = reader.getKey(Section::Interface, Key::cinematicWidescreenMode, Default::cinematicWidescreenMode);
 	interface.cinematicWidescreenMode = CinematicWidescreenMode(glm::clamp(cinematicMode, 0, 2));

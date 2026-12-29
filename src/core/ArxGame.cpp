@@ -630,6 +630,7 @@ ARX_PROGRAM_OPTION_ARG("remaster-physics", "", "Override remaster NPC physics & 
 
 static bool g_sandboxNpcScene = false;
 static bool g_sandboxWeaponsShowcase = false;
+static bool g_sandboxQolShowcase = false;
 static void enableSandboxNpcScene() {
 	g_sandboxNpcScene = true;
 	if(g_areaToLoad == AreaId(10)) {
@@ -641,8 +642,13 @@ static void enableSandboxWeaponsShowcase() {
 	g_sandboxWeaponsShowcase = true;
 	enableSandboxNpcScene();
 }
+static void enableSandboxQolShowcase() {
+	g_sandboxQolShowcase = true;
+	enableSandboxNpcScene();
+}
 ARX_PROGRAM_OPTION("sandbox-npc", "", "Start an interactive playable NPC physics & animation showcase scene", &enableSandboxNpcScene)
 ARX_PROGRAM_OPTION("sandbox-weapons", "", "Start 1st-person weapon, shield, barrel & potion 3D showcase", &enableSandboxWeaponsShowcase)
+ARX_PROGRAM_OPTION("sandbox-qol", "", "Start Wave 3 QoL HUD showcase (Light Gem + Precast quick-slots)", &enableSandboxQolShowcase)
 
 static void setupInteractiveNpcSandbox() {
 	const Vec3f startFeet = player.basePosition();
@@ -852,6 +858,16 @@ static void setupInteractiveNpcSandbox() {
 		}
 		ARX_INTERFACE_setCombatMode(COMBAT_MODE_ON);
 		player.desiredangle = player.angle = Anglef(14.f, bestYaw, 0.f);
+	}
+	
+	if(g_sandboxQolShowcase) {
+		ResetPlayerInterface();
+		player.m_currentMovement |= PLAYER_CROUCH;
+		player.manaPool.current = 18.f; // Enough for Fireball & Heal, below Incinerate -> tests both states
+		ARX_SPELLS_Precast_Reset();
+		ARX_SPELLS_Precast_Add(SPELL_FIREBALL, 5, 0, 0);
+		ARX_SPELLS_Precast_Add(SPELL_HEAL, 5, 0, 0);
+		ARX_SPELLS_Precast_Add(SPELL_INCINERATE, 8, 0, 0);
 	}
 }
 
@@ -1517,6 +1533,9 @@ void ArxGame::doFrame() {
 			} else if(g_benchmarkUiMode == "options_input") {
 				ARX_MENU_Launch(false);
 				g_pendingBenchmarkMenuPage = Page_OptionsInput;
+			} else if(g_benchmarkUiMode == "options_interface") {
+				ARX_MENU_Launch(false);
+				g_pendingBenchmarkMenuPage = Page_OptionsInterface;
 			} else {
 				TRUE_PLAYER_MOUSELOOK_ON = false;
 				player.rune_flags = RuneFlags::all();
@@ -2335,6 +2354,9 @@ void ArxGame::render() {
 	} else {
 		benchmark::begin(cinematicBorder.CINEMA_DECAL != 0.f ? benchmark::Cutscene : benchmark::Scene);
 		updateLevel();
+		if(g_sandboxQolShowcase) {
+			player.m_currentMovement |= PLAYER_CROUCH;
+		}
 		renderLevel();
 		#ifdef ARX_DEBUG
 		if(g_debugToggles[9]) {
@@ -2387,6 +2409,8 @@ void ArxGame::render() {
 	}
 
 	LastMouseClick = EERIEMouseButton;
+	
+	benchmark::onFrameRendered();
 	
 	gldebug::endFrame();
 }

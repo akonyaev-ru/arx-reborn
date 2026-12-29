@@ -41,6 +41,7 @@ void ARX_SPELLS_Precast_Reset();
 
 void ARX_SPELLS_Precast_Add(SpellType typ, long _level, SpellcastFlags flags, GameDuration duration);
 void ARX_SPELLS_Precast_Launch(PrecastHandle handle);
+void ARX_SPELLS_Precast_Remove(PrecastHandle handle);
 void ARX_SPELLS_Precast_Check();
 
 #endif // ARX_GAME_MAGIC_PRECAST_H

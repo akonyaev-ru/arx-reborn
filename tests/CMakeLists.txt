@@ -16,6 +16,9 @@ set(arxtest_TESTCASES
 	tests/graphics/GlbMeshTest.h
 	tests/graphics/GlbMeshTest.cpp
 	
+	tests/gui/RemasterQoLTest.h
+	tests/gui/RemasterQoLTest.cpp
+	
 	tests/io/fs/FilePathTest.h
 	tests/io/fs/FilePathTest.cpp
 	

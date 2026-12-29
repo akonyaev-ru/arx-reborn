@@ -21,6 +21,7 @@
 
 #include <algorithm>
 
+#include "core/Config.h"
 #include "core/GameTime.h"
 #include "core/Localisation.h"
 #include "game/EntityManager.h"
@@ -68,7 +69,8 @@ void ARX_SPELLS_Precast_Launch(PrecastHandle handle) {
 	}
 	
 	GameDuration elapsed = g_gameTime.now() - LAST_PRECAST_TIME;
-	if(elapsed < 1s) {
+	const GameDuration minCooldown = config.interface.remasterQoL ? 450ms : 1s;
+	if(elapsed < minCooldown) {
 		return;
 	}
 	
@@ -93,6 +95,25 @@ void ARX_SPELLS_Precast_Launch(PrecastHandle handle) {
 		ARX_SOUND_PlaySFX(g_snd.MAGIC_FIZZLE);
 		notification_add("player_cantcast");
 		ARX_SPEECH_AddSpeech(*entities.player(), "player_cantcast", ANIM_TALK_NEUTRAL);
+	}
+	
+}
+
+void ARX_SPELLS_Precast_Remove(PrecastHandle handle) {
+	
+	if(!handle || size_t(handle) >= g_precast.size()) {
+		return;
+	}
+	
+	const SpellType typ = g_precast[handle].typ;
+	g_precast.erase(g_precast.begin() + ptrdiff_t(size_t(handle)));
+	ARX_SOUND_PlaySFX(g_snd.MAGIC_FIZZLE);
+	
+	if(typ >= 0 && size_t(typ) < SPELL_TYPES_COUNT && !spellicons[typ].name.empty()) {
+		const bool isRu = (config.interface.language.compare(0, 2, "ru") == 0);
+		std::string msg = isRu ? "Снято заклинание: " : "Dismissed spell: ";
+		msg += spellicons[typ].name;
+		notification_add(std::move(msg));
 	}
 	
 }

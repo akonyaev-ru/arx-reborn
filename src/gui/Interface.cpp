@@ -99,6 +99,8 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "gui/Cursor.h"
 #include "gui/Dragging.h"
 #include "gui/Hud.h"
+#include "gui/Notification.h"
+#include "gui/hud/RemasterQoL.h"
 #include "gui/Menu.h"
 #include "gui/Speech.h"
 #include "gui/MiniMap.h"
@@ -516,6 +518,118 @@ static ScriptResult combineEntities(Entity * source, Entity * target, bool peekO
 	return SendIOScriptEvent(source, target, SM_COMBINE, parameters);
 }
 
+static bool tryAutoUnlockWithPlayerKey(Entity * target) {
+	
+	if(!config.interface.remasterQoL || !target || !target->script.valid || COMBINE || !entities.player()) {
+		return false;
+	}
+	
+	// Only auto-unlock fixtures/containers that explicitly track locked state (`§unlock == 0`).
+	// This prevents ever re-locking an already unlocked door (ASL toggles §unlock 1 -> 0 on key reuse).
+	const SCRIPT_VAR * unlockVar = GetVarAddress(target->m_variables, "\xA7unlock");
+	if(!unlockVar || unlockVar->ival != 0) {
+		return false;
+	}
+	
+	Entity * keyringEntity = nullptr;
+	std::vector<Entity *> looseKeys;
+	if(entities.player()->inventory) {
+		for(auto slot : entities.player()->inventory->slots()) {
+			if(!slot.show || !slot.entity) {
+				continue;
+			}
+			Entity * item = slot.entity;
+			if(boost::starts_with(item->className(), "keyring")) {
+				if(!keyringEntity) {
+					keyringEntity = item;
+				}
+			} else if(remaster_qol::isKeyItemClassName(item->className())) {
+				looseKeys.push_back(item);
+			}
+		}
+	}
+	
+	auto notifyUnlocked = [](std::string_view keyDisplayName, bool fromKeyring) {
+		const bool isRu = (config.interface.language.compare(0, 2, "ru") == 0);
+		std::string msg;
+		if(!keyDisplayName.empty()) {
+			msg = isRu ? "Открыто ключом: " : "Unlocked with key: ";
+			msg += keyDisplayName;
+		} else if(fromKeyring) {
+			msg = isRu ? "Открыто ключом из связки" : "Unlocked with keyring";
+		} else {
+			msg = isRu ? "Открыто ключом" : "Unlocked with key";
+		}
+		notification_add(std::move(msg));
+	};
+	
+	const std::string_view keySpec = GETVarValueText(target->m_variables, "\xA3key");
+	const bool hasExplicitKeySpec = !keySpec.empty()
+	                                && !boost::iequals(keySpec, "nokey")
+	                                && !boost::iequals(keySpec, "none");
+	
+	// Pass 1: exact / ISIN match against the door/chest's £key variable (0 false positives)
+	if(hasExplicitKeySpec) {
+		for(std::string_view keyId : util::StableIndexedRange<const std::vector<std::string> &>(g_playerKeyring)) {
+			if(!remaster_qol::matchesDoorKeySpec(keySpec, keyId)) {
+				continue;
+			}
+			Entity * sender = keyringEntity ? keyringEntity : entities.player();
+			SendIOScriptEvent(sender, target, SM_COMBINE, ScriptParameters(keyId));
+			if(GETVarValueLong(target->m_variables, "\xA7unlock") != 0) {
+				notifyUnlocked("", true);
+				return true;
+			}
+		}
+		
+		for(Entity * keyItem : looseKeys) {
+			if(!remaster_qol::matchesDoorKeySpec(keySpec, keyItem->idString())) {
+				continue;
+			}
+			combineEntities(keyItem, target, false);
+			if(GETVarValueLong(target->m_variables, "\xA7unlock") != 0) {
+				std::string_view keyName = keyItem->locname.empty() ? std::string_view() : getLocalised(keyItem->locname);
+				notifyUnlocked(keyName, false);
+				return true;
+			}
+		}
+		
+		return false;
+	}
+	
+	// Pass 2: fallback for locked chests/doors with hardcoded key IDs in ASL (e.g. Key_oliverquest_0001).
+	// Skip scripts containing generic wrong-key handlers so peekOnly never triggers false positives.
+	if(boost::icontains(target->script.data, "door_wrong_key")) {
+		return false;
+	}
+	
+	for(std::string_view keyId : util::StableIndexedRange<const std::vector<std::string> &>(g_playerKeyring)) {
+		Entity * sender = keyringEntity ? keyringEntity : entities.player();
+		ScriptParameters peekParams(keyId);
+		peekParams.setPeekOnly(true);
+		if(SendIOScriptEvent(sender, target, SM_COMBINE, peekParams) == DESTRUCTIVE) {
+			SendIOScriptEvent(sender, target, SM_COMBINE, ScriptParameters(keyId));
+			if(GETVarValueLong(target->m_variables, "\xA7unlock") != 0) {
+				notifyUnlocked("", true);
+				return true;
+			}
+		}
+	}
+	
+	for(Entity * keyItem : looseKeys) {
+		if(combineEntities(keyItem, target, /* peekOnly = */ true) == DESTRUCTIVE) {
+			combineEntities(keyItem, target, false);
+			if(GETVarValueLong(target->m_variables, "\xA7unlock") != 0) {
+				std::string_view keyName = keyItem->locname.empty() ? std::string_view() : getLocalised(keyItem->locname);
+				notifyUnlocked(keyName, false);
+				return true;
+			}
+		}
+	}
+	
+	return false;
+}
+
 void updateCombineFlagForEntity(Entity * source, Entity * target) {
 	
 	if(!target) {
@@ -690,6 +804,8 @@ void ArxGame::managePlayerControls() {
 						}
 					}
 					
+					tryAutoUnlockWithPlayerKey(t);
+					
 					g_secondaryInventoryHud.open(t);
 					
 					if(player.Interface & INTER_INVENTORYALL) {
@@ -703,6 +819,7 @@ void ArxGame::managePlayerControls() {
 					}
 					
 				} else if(t->script.valid) {
+					tryAutoUnlockWithPlayerKey(t);
 					SendIOScriptEvent(entities.player(), t, SM_ACTION);
 				}
 				
@@ -1018,16 +1135,30 @@ void ArxGame::managePlayerControls() {
 	}
 	
 	if(((player.Interface & INTER_COMBATMODE) && !player.isAiming()) || !player.doingmagic) {
+		const bool dismissPrecast = config.interface.remasterQoL
+		                            && GInput->actionPressed(CONTROLS_CUST_STEALTHMODE);
 		if(GInput->actionNowPressed(CONTROLS_CUST_PRECAST1)) {
-			ARX_SPELLS_Precast_Launch(PrecastHandle(0));
+			if(dismissPrecast) {
+				ARX_SPELLS_Precast_Remove(PrecastHandle(0));
+			} else {
+				ARX_SPELLS_Precast_Launch(PrecastHandle(0));
+			}
 		}
 	
 		if(GInput->actionNowPressed(CONTROLS_CUST_PRECAST2)) {
-			ARX_SPELLS_Precast_Launch(PrecastHandle(1));
+			if(dismissPrecast) {
+				ARX_SPELLS_Precast_Remove(PrecastHandle(1));
+			} else {
+				ARX_SPELLS_Precast_Launch(PrecastHandle(1));
+			}
 		}
 	
 		if(GInput->actionNowPressed(CONTROLS_CUST_PRECAST3)) {
-			ARX_SPELLS_Precast_Launch(PrecastHandle(2));
+			if(dismissPrecast) {
+				ARX_SPELLS_Precast_Remove(PrecastHandle(2));
+			} else {
+				ARX_SPELLS_Precast_Launch(PrecastHandle(2));
+			}
 		}
 	}
 
