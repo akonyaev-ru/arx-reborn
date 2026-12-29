@@ -38,8 +38,10 @@
 #include "graphics/Draw.h"
 #include "graphics/DrawLine.h"
 #include "graphics/Renderer.h"
+#include "graphics/Vertex.h"
 #include "graphics/data/TextureContainer.h"
 #include "graphics/font/Font.h"
+#include "graphics/font/FontCache.h"
 #include "gui/Interface.h"
 #include "gui/Notification.h"
 #include "gui/Speech.h"
@@ -72,6 +74,82 @@ std::vector<SpellType> collectKnownPlayerSpells() {
 	return result;
 }
 
+TexturedVertex make2DVert(const Vec2f & p, float z, Color col) noexcept {
+	TexturedVertex v;
+	v.p = Vec3f(p.x, p.y, z);
+	v.w = 1.f;
+	v.color = col.toRGBA();
+	v.uv = Vec2f(0.f);
+	return v;
+}
+
+void drawFilledRadialDisc(const Vec2f & center, float radius, int segments,
+                          float z, Color centerCol, Color edgeCol) {
+	std::vector<TexturedVertex> verts;
+	verts.reserve(size_t(segments) * 3);
+	const TexturedVertex cVert = make2DVert(center, z, centerCol);
+	for(int i = 0; i < segments; i++) {
+		const float a0 = (glm::two_pi<float>() * float(i)) / float(segments);
+		const float a1 = (glm::two_pi<float>() * float(i + 1)) / float(segments);
+		const Vec2f p0(center.x + std::sin(a0) * radius, center.y - std::cos(a0) * radius);
+		const Vec2f p1(center.x + std::sin(a1) * radius, center.y - std::cos(a1) * radius);
+		verts.push_back(cVert);
+		verts.push_back(make2DVert(p0, z, edgeCol));
+		verts.push_back(make2DVert(p1, z, edgeCol));
+	}
+	GRenderer->ResetTexture(0);
+	EERIEDRAWPRIM(Renderer::TriangleList, verts.data(), verts.size());
+}
+
+void drawAnnularSector(const Vec2f & center, float innerR, float outerR,
+                       float startAngle, float endAngle, int steps,
+                       float z, Color innerCol, Color outerCol) {
+	if(steps < 1 || outerR <= innerR) {
+		return;
+	}
+	std::vector<TexturedVertex> verts;
+	verts.reserve(size_t(steps) * 6);
+	for(int i = 0; i < steps; i++) {
+		const float t0 = float(i) / float(steps);
+		const float t1 = float(i + 1) / float(steps);
+		const float a0 = startAngle + (endAngle - startAngle) * t0;
+		const float a1 = startAngle + (endAngle - startAngle) * t1;
+		const Vec2f d0(std::sin(a0), -std::cos(a0));
+		const Vec2f d1(std::sin(a1), -std::cos(a1));
+		
+		const TexturedVertex vIn0 = make2DVert(center + d0 * innerR, z, innerCol);
+		const TexturedVertex vOut0 = make2DVert(center + d0 * outerR, z, outerCol);
+		const TexturedVertex vIn1 = make2DVert(center + d1 * innerR, z, innerCol);
+		const TexturedVertex vOut1 = make2DVert(center + d1 * outerR, z, outerCol);
+		
+		verts.push_back(vIn0);
+		verts.push_back(vOut0);
+		verts.push_back(vOut1);
+		
+		verts.push_back(vIn0);
+		verts.push_back(vOut1);
+		verts.push_back(vIn1);
+	}
+	GRenderer->ResetTexture(0);
+	EERIEDRAWPRIM(Renderer::TriangleList, verts.data(), verts.size());
+}
+
+void drawDiamondPip(const Vec2f & pos, float halfSize, float z, Color fillCol) {
+	TexturedVertex v[6];
+	const Vec2f top(pos.x, pos.y - halfSize);
+	const Vec2f right(pos.x + halfSize, pos.y);
+	const Vec2f bottom(pos.x, pos.y + halfSize);
+	const Vec2f left(pos.x - halfSize, pos.y);
+	v[0] = make2DVert(top, z, fillCol);
+	v[1] = make2DVert(right, z, fillCol);
+	v[2] = make2DVert(bottom, z, fillCol);
+	v[3] = make2DVert(top, z, fillCol);
+	v[4] = make2DVert(bottom, z, fillCol);
+	v[5] = make2DVert(left, z, fillCol);
+	GRenderer->ResetTexture(0);
+	EERIEDRAWPRIM(Renderer::TriangleList, v, 6);
+}
+
 void drawCenteredText(Font * font, float centerX, float y, std::string_view text, Color color) {
 	if(!font || text.empty()) {
 		return;
@@ -79,17 +157,43 @@ void drawCenteredText(Font * font, float centerX, float y, std::string_view text
 	const Font::TextSize ts = font->getTextSize(text);
 	const int tx = int(std::round(centerX - float(ts.width()) * 0.5f)) - ts.start();
 	const int ty = int(std::round(y));
-	font->draw(tx + 1, ty + 1, text, Color(8, 10, 14, color.a));
+	font->draw(tx + 2, ty + 2, text, Color(8, 5, 3, std::min<u8>(color.a, 225)));
 	font->draw(tx, ty, text, color);
 }
 
-void drawRadialRing(const Vec2f & center, float radius, int segments, Color color) {
-	for(int i = 0; i < segments; i++) {
-		const float a0 = (glm::two_pi<float>() * float(i)) / float(segments);
-		const float a1 = (glm::two_pi<float>() * float(i + 1)) / float(segments);
-		const Vec2f p0(center.x + std::sin(a0) * radius, center.y - std::cos(a0) * radius);
-		const Vec2f p1(center.x + std::sin(a1) * radius, center.y - std::cos(a1) * radius);
-		drawLine(p0, p1, 0.003f, color);
+// Splits a spell title cleanly across at most 2 centered lines if wider than maxWidth
+void drawWrappedCenteredTitle(Font * font, float centerX, float topY, float maxWidth,
+                              std::string_view text, Color color, float & outBottomY) {
+	if(!font || text.empty()) {
+		outBottomY = topY;
+		return;
+	}
+	const float lineH = float(font->getLineHeight());
+	if(float(font->getTextSize(text).width()) <= maxWidth) {
+		drawCenteredText(font, centerX, topY, text, color);
+		outBottomY = topY + lineH;
+		return;
+	}
+	// Find space closest to midpoint for balanced 2-line medieval title
+	const size_t mid = text.size() / 2;
+	size_t bestSpace = std::string_view::npos;
+	size_t bestDist = text.size();
+	for(size_t i = 1; i + 1 < text.size(); i++) {
+		if(text[i] == ' ') {
+			const size_t dist = (i > mid) ? (i - mid) : (mid - i);
+			if(dist < bestDist) {
+				bestDist = dist;
+				bestSpace = i;
+			}
+		}
+	}
+	if(bestSpace != std::string_view::npos) {
+		drawCenteredText(font, centerX, topY, text.substr(0, bestSpace), color);
+		drawCenteredText(font, centerX, topY + lineH * 0.92f, text.substr(bestSpace + 1), color);
+		outBottomY = topY + lineH * 1.92f;
+	} else {
+		drawCenteredText(font, centerX, topY, text, color);
+		outBottomY = topY + lineH;
 	}
 }
 
@@ -128,6 +232,40 @@ void precastWheelSpell(SpellType typ) {
 }
 
 } // namespace
+
+MagicWheelGui::~MagicWheelGui() {
+	releaseFonts();
+}
+
+void MagicWheelGui::releaseFonts() {
+	if(m_titleFont) {
+		FontCache::releaseFont(m_titleFont);
+		m_titleFont = nullptr;
+	}
+	if(m_subFont) {
+		FontCache::releaseFont(m_subFont);
+		m_subFont = nullptr;
+	}
+	m_cachedTitleSize = 0;
+	m_cachedSubSize = 0;
+}
+
+void MagicWheelGui::ensureFonts(float uiScale) {
+	Font * base = hFontControls ? hFontControls : (hFontInBook ? hFontInBook : hFontInGame);
+	if(!base) {
+		return;
+	}
+	const unsigned wantTitle = std::max(20u, unsigned(std::lround(27.f * uiScale)));
+	const unsigned wantSub = std::max(15u, unsigned(std::lround(19.f * uiScale)));
+	if(m_titleFont && m_subFont && m_cachedTitleSize == wantTitle && m_cachedSubSize == wantSub) {
+		return;
+	}
+	releaseFonts();
+	m_titleFont = FontCache::getFont(base->getName(), wantTitle, base->getWeight());
+	m_subFont = FontCache::getFont(base->getName(), wantSub, base->getWeight());
+	m_cachedTitleSize = wantTitle;
+	m_cachedSubSize = wantSub;
+}
 
 void MagicWheelGui::reset() {
 	m_open = false;
@@ -192,10 +330,14 @@ void MagicWheelGui::updateAndDraw() {
 	
 	const Vec2f center = Vec2f(g_size.center());
 	const float uiScale = std::max(1.f, float(g_size.height()) / 1080.f);
-	const float ringRadius = 196.f * uiScale;
-	const float slotSize = 64.f * uiScale;
+	ensureFonts(uiScale);
 	
-	// Aim vector: gamepad stick if active, else mouse offset (supports both relative mouselook & cursor mode)
+	const float innerR = 114.f * uiScale;
+	const float outerR = 232.f * uiScale;
+	const float iconRingR = (innerR + outerR) * 0.50f;
+	const float iconSize = 54.f * uiScale;
+	
+	// Aim vector: gamepad stick if active, else mouse offset
 	if(GInput->isGamepadWheelHeld()) {
 		const Vec2f gpAxis = GInput->getGamepadWheelAxis();
 		const int slice = gamepad_math::computeRadialWheelSlice(gpAxis, activeSlice.pageCount, 0.28f);
@@ -205,7 +347,7 @@ void MagicWheelGui::updateAndDraw() {
 	} else if(!g_forceMagicWheel) {
 		if(PLAYER_MOUSELOOK_ON || (player.Interface & INTER_COMBATMODE)) {
 			m_mouseAimOffset += GInput->getRelativeMouseMovement() * 1.15f;
-			const float maxOff = ringRadius * 1.15f;
+			const float maxOff = outerR * 1.05f;
 			const float len = glm::length(m_mouseAimOffset);
 			if(len > maxOff && len > 1e-4f) {
 				m_mouseAimOffset *= (maxOff / len);
@@ -214,7 +356,7 @@ void MagicWheelGui::updateAndDraw() {
 			m_mouseAimOffset = Vec2f(DANAEMouse) - center;
 		}
 		m_selectedIndex = gamepad_math::computeRadialWheelSlice(
-			m_mouseAimOffset, activeSlice.pageCount, 34.f * uiScale);
+			m_mouseAimOffset, activeSlice.pageCount, innerR * 0.45f);
 	}
 	
 	// Right-click or Gamepad X binds hovered spell directly into Precast [1][2][3]
@@ -223,123 +365,178 @@ void MagicWheelGui::updateAndDraw() {
 		precastWheelSpell(known[activeSlice.pageStart + size_t(m_selectedIndex)]);
 	}
 	
-	// Render dark-gold arcane radial wheel
+	// Render authentic Arx Fatalis circular forged-bronze & smoked-obsidian Arcane Astrolabe
 	UseRenderState blendState(render2D().blend(BlendSrcAlpha, BlendInvSrcAlpha));
-	const float outerBox = ringRadius + slotSize * 0.92f;
-	const Rectf backdropRect(center.x - outerBox, center.y - outerBox,
-	                         center.x + outerBox, center.y + outerBox);
-	const Color backdropCol(10, 12, 18, 168);
-	EERIEDrawFill2DRectDegrad(backdropRect.topLeft(), backdropRect.bottomRight(), 0.006f, backdropCol, backdropCol);
-	drawLineRectangle(backdropRect, 0.005f, Color(196, 158, 84, 120));
 	
-	drawRadialRing(center, ringRadius, 48, Color(216, 178, 98, 145));
-	drawRadialRing(center, ringRadius * 0.56f, 36, Color(165, 134, 74, 110));
+	// 1. Soft circular dungeon shadow vignette (zero rectangular edges)
+	drawFilledRadialDisc(center, outerR + 62.f * uiScale, 64, 0.0065f,
+	                     Color(10, 7, 4, 175), Color(10, 7, 4, 0));
+	
+	// 2. Dark engraved base ring behind all wedges
+	drawAnnularSector(center, innerR - 4.f * uiScale, outerR + 8.f * uiScale,
+	                  0.f, glm::two_pi<float>(), 64, 0.0060f,
+	                  Color(18, 12, 8, 228), Color(12, 8, 5, 215));
 	
 	const float spellLvl = player.spellLevel();
-	Font * titleFont = hFontInGame ? hFontInGame : hFontDebug;
-	Font * smallFont = hFontDebug ? hFontDebug : hFontInGame;
+	Font * titleFont = m_titleFont ? m_titleFont : (hFontControls ? hFontControls : hFontInGame);
+	Font * subFont = m_subFont ? m_subFont : (hFontInBook ? hFontInBook : hFontDebug);
 	const bool isRu = (config.interface.language.compare(0, 2, "ru") == 0);
 	
+	// 3. Curved radial bronze/amber spell sectors
+	if(activeSlice.pageCount > 0) {
+		const float sectorAngle = glm::two_pi<float>() / float(activeSlice.pageCount);
+		const float seamGap = (activeSlice.pageCount > 1) ? 0.032f : 0.f;
+		
+		for(size_t i = 0; i < activeSlice.pageCount; i++) {
+			const SpellType st = known[activeSlice.pageStart + i];
+			const SPELL_ICON & icon = spellicons[st];
+			const bool selected = (int(i) == m_selectedIndex);
+			const float cost = ARX_SPELLS_GetManaCost(st, spellLvl);
+			const bool canAfford = (player.manaPool.current >= cost);
+			
+			const float midAngle = sectorAngle * float(i);
+			const float a0 = midAngle - sectorAngle * 0.5f + seamGap;
+			const float a1 = midAngle + sectorAngle * 0.5f - seamGap;
+			const float wInner = innerR + 4.f * uiScale;
+			const float wOuter = selected ? (outerR + 3.f * uiScale) : (outerR - 3.f * uiScale);
+			
+			Color colIn, colOut, rimCol;
+			if(selected) {
+				if(canAfford) {
+					colIn = Color(78, 49, 18, 232);
+					colOut = Color(168, 114, 42, 238);
+					rimCol = Color(248, 206, 116, 250);
+				} else {
+					colIn = Color(72, 20, 16, 232);
+					colOut = Color(138, 38, 30, 236);
+					rimCol = Color(235, 96, 82, 245);
+				}
+			} else {
+				colIn = Color(32, 23, 15, 205);
+				colOut = Color(22, 16, 11, 218);
+				rimCol = canAfford ? Color(136, 102, 56, 160) : Color(110, 48, 42, 145);
+			}
+			
+			drawAnnularSector(center, wInner, wOuter, a0, a1, 14, 0.0055f, colIn, colOut);
+			
+			// Forged bronze-gold outer arc highlight on each wedge
+			const float rimThick = (selected ? 4.5f : 2.f) * uiScale;
+			drawAnnularSector(center, wOuter - rimThick, wOuter, a0, a1, 14, 0.0048f, rimCol, rimCol);
+			
+			// Subtle circular warm glow halo behind the selected spell glyph
+			const Vec2f slotCenter = gamepad_math::computeRadialSlotPosition(
+				center, iconRingR, i, activeSlice.pageCount);
+			if(selected) {
+				drawFilledRadialDisc(slotCenter, iconSize * 0.74f, 24, 0.0049f,
+				                     canAfford ? Color(255, 210, 112, 92) : Color(235, 84, 72, 82),
+				                     Color(255, 195, 90, 0));
+				// Small golden chevron pip pointing from inner hub toward active sector
+				const Vec2f pipPos = gamepad_math::computeRadialSlotPosition(
+					center, innerR + 1.5f * uiScale, i, activeSlice.pageCount);
+				drawDiamondPip(pipPos, 6.f * uiScale, 0.0038f, rimCol);
+			}
+			
+			if(icon.tc) {
+				const float half = (selected ? iconSize * 0.56f : iconSize * 0.48f);
+				const Rectf iconRect(slotCenter.x - half, slotCenter.y - half,
+				                     slotCenter.x + half, slotCenter.y + half);
+				const Color iconTint = canAfford
+					? (selected ? Color(255, 246, 214) : Color(218, 202, 168))
+					: Color(192, 90, 82);
+				EERIEDrawBitmap(iconRect, 0.0042f, icon.tc, iconTint);
+			}
+		}
+		
+		// Engraved bronze divider pips along the outer seal rim
+		for(size_t i = 0; i < activeSlice.pageCount; i++) {
+			const float sepAngle = sectorAngle * (float(i) + 0.5f);
+			const Vec2f d(std::sin(sepAngle), -std::cos(sepAngle));
+			drawDiamondPip(center + d * (outerR + 4.f * uiScale), 3.2f * uiScale, 0.0040f,
+			               Color(196, 152, 86, 205));
+		}
+	}
+	
+	// 4. Engraved outer & inner forged bronze astrolabe rings
+	drawAnnularSector(center, outerR + 3.f * uiScale, outerR + 6.5f * uiScale,
+	                  0.f, glm::two_pi<float>(), 64, 0.0045f,
+	                  Color(148, 112, 62, 225), Color(204, 162, 94, 235));
+	drawAnnularSector(center, outerR + 6.5f * uiScale, outerR + 8.5f * uiScale,
+	                  0.f, glm::two_pi<float>(), 64, 0.0045f,
+	                  Color(54, 38, 20, 220), Color(24, 16, 9, 180));
+	
+	// 5. Central circular obsidian-and-bronze Arcane Seal
+	drawFilledRadialDisc(center, innerR, 48, 0.0046f,
+	                     Color(34, 24, 16, 242), Color(16, 11, 7, 248));
+	drawAnnularSector(center, innerR - 4.f * uiScale, innerR + 1.f * uiScale,
+	                  0.f, glm::two_pi<float>(), 48, 0.0040f,
+	                  Color(198, 156, 86, 235), Color(132, 96, 48, 225));
+	drawAnnularSector(center, innerR - 10.f * uiScale, innerR - 8.5f * uiScale,
+	                  0.f, glm::two_pi<float>(), 48, 0.0040f,
+	                  Color(148, 112, 58, 145), Color(148, 112, 58, 145));
+	
+	// 6. Authentic Arx Fatalis serif typography centered inside the circular seal
+	const float subH = subFont ? float(subFont->getLineHeight()) : (18.f * uiScale);
+	const float titleMaxW = innerR * 1.66f;
+	
 	if(activeSlice.pageCount == 0) {
-		drawCenteredText(titleFont, center.x, center.y - 16.f * uiScale,
-		                 isRu ? "Нет изученных заклинаний" : "No known spells",
-		                 Color(225, 210, 178));
-		return;
-	}
-	
-	for(size_t i = 0; i < activeSlice.pageCount; i++) {
-		const SpellType st = known[activeSlice.pageStart + i];
-		const SPELL_ICON & icon = spellicons[st];
-		const bool selected = (int(i) == m_selectedIndex);
-		const float cost = ARX_SPELLS_GetManaCost(st, spellLvl);
-		const bool canAfford = (player.manaPool.current >= cost);
-		
-		const Vec2f slotCenter = gamepad_math::computeRadialSlotPosition(
-			center, ringRadius, i, activeSlice.pageCount);
-		const float half = (selected ? slotSize * 0.58f : slotSize * 0.50f);
-		const Rectf slotRect(slotCenter.x - half, slotCenter.y - half,
-		                     slotCenter.x + half, slotCenter.y + half);
-		
-		if(selected) {
-			drawLine(center, slotCenter, 0.004f,
-			         canAfford ? Color(248, 214, 122, 210) : Color(235, 96, 86, 210));
-		}
-		
-		const Color slotBg = selected ? Color(34, 40, 54, 235) : Color(16, 20, 28, 215);
-		const Color slotBorder = selected
-			? (canAfford ? Color(255, 222, 128, 255) : Color(245, 98, 86, 255))
-			: (canAfford ? Color(175, 146, 86, 175) : Color(150, 72, 72, 165));
-		EERIEDrawFill2DRectDegrad(slotRect.topLeft(), slotRect.bottomRight(), 0.005f, slotBg, slotBg);
-		drawLineRectangle(slotRect, 0.003f, slotBorder);
-		
-		if(icon.tc) {
-			const float pad = 5.f * uiScale;
-			const Rectf iconRect(slotRect.left + pad, slotRect.top + pad,
-			                     slotRect.right - pad, slotRect.bottom - pad);
-			const Color iconTint = canAfford
-				? (selected ? Color(255, 248, 225) : Color(216, 222, 232))
-				: Color(185, 86, 86);
-			EERIEDrawBitmap(iconRect, 0.004f, icon.tc, iconTint);
-		}
-	}
-	
-	// Center medallion summary (use crisp monospace/HUD fonts with zero overlap)
-	Font * labelFont = hFontDebug ? hFontDebug : titleFont;
-	const float labelH = labelFont ? float(labelFont->getLineHeight()) : (20.f * uiScale);
-	const float gap = 6.f * uiScale;
-	
-	// Dark inner hub plate so text is ultra-legible over any dungeon wall
-	const float hubW = ringRadius * 1.06f;
-	const float hubH = labelH * 3.4f + gap * 3.f;
-	const Rectf hubRect(center.x - hubW * 0.5f, center.y - hubH * 0.5f,
-	                    center.x + hubW * 0.5f, center.y + hubH * 0.5f);
-	EERIEDrawFill2DRectDegrad(hubRect.topLeft(), hubRect.bottomRight(), 0.0045f,
-	                          Color(12, 15, 22, 222), Color(12, 15, 22, 222));
-	drawLineRectangle(hubRect, 0.0035f, Color(208, 172, 96, 175));
-	
-	const float yLine1 = hubRect.top + gap * 1.4f;
-	const float yLine2 = yLine1 + labelH + gap * 0.8f;
-	const float yLine3 = yLine2 + labelH + gap * 0.6f;
-	
-	if(m_selectedIndex >= 0 && size_t(m_selectedIndex) < activeSlice.pageCount) {
+		float dummyY = 0.f;
+		drawWrappedCenteredTitle(titleFont, center.x, center.y - subH * 0.9f, titleMaxW,
+		                         isRu ? "Нет заклинаний" : "No known spells",
+		                         Color(232, 208, 162), dummyY);
+	} else if(m_selectedIndex >= 0 && size_t(m_selectedIndex) < activeSlice.pageCount) {
 		const SpellType st = known[activeSlice.pageStart + size_t(m_selectedIndex)];
 		const SPELL_ICON & icon = spellicons[st];
 		const float cost = ARX_SPELLS_GetManaCost(st, spellLvl);
 		const bool canAfford = (player.manaPool.current >= cost);
 		
 		std::string_view spellLabel = getLocalised(icon.name);
-		drawCenteredText(labelFont, center.x, yLine1,
-		                 spellLabel, Color(255, 236, 184));
+		const bool twoLines = titleFont && float(titleFont->getTextSize(spellLabel).width()) > titleMaxW;
+		const float titleH = titleFont ? float(titleFont->getLineHeight()) : (24.f * uiScale);
+		const float blockH = titleH * (twoLines ? 1.92f : 1.0f)
+			+ subH * (activeSlice.totalPages > 1 ? 2.15f : 1.15f);
+		
+		float curY = center.y - blockH * 0.5f;
+		drawWrappedCenteredTitle(titleFont, center.x, curY, titleMaxW,
+		                         spellLabel, Color(252, 232, 184), curY);
 		
 		char manaBuf[48];
 		std::snprintf(manaBuf, sizeof(manaBuf), isRu ? "Мана: %.0f" : "Mana: %.0f", double(cost));
-		drawCenteredText(labelFont, center.x, yLine2, manaBuf,
-		                 canAfford ? Color(138, 228, 245) : Color(245, 108, 96));
+		drawCenteredText(subFont, center.x, curY + 3.f * uiScale, manaBuf,
+		                 canAfford ? Color(142, 218, 240) : Color(238, 102, 88));
+		
+		if(activeSlice.totalPages > 1) {
+			char pageBuf[32];
+			std::snprintf(pageBuf, sizeof(pageBuf), isRu ? "Круг %zu / %zu" : "Circle %zu / %zu",
+			              activeSlice.clampedPage + 1, activeSlice.totalPages);
+			drawCenteredText(subFont, center.x, curY + subH + 5.f * uiScale, pageBuf,
+			                 Color(196, 172, 128));
+		}
 	} else {
-		drawCenteredText(labelFont, center.x, yLine1 + labelH * 0.35f,
-		                 isRu ? "Колесо магии" : "Magic Wheel",
-		                 Color(238, 214, 156));
+		float curY = center.y - subH * 1.1f;
+		drawWrappedCenteredTitle(titleFont, center.x, curY, titleMaxW,
+		                         isRu ? "Круг магии" : "Arcane Wheel",
+		                         Color(238, 210, 152), curY);
+		if(activeSlice.totalPages > 1) {
+			char pageBuf[32];
+			std::snprintf(pageBuf, sizeof(pageBuf), isRu ? "Круг %zu / %zu" : "Circle %zu / %zu",
+			              activeSlice.clampedPage + 1, activeSlice.totalPages);
+			drawCenteredText(subFont, center.x, curY + 4.f * uiScale, pageBuf,
+			                 Color(196, 172, 128));
+		}
 	}
 	
-	if(activeSlice.totalPages > 1) {
-		char pageBuf[32];
-		std::snprintf(pageBuf, sizeof(pageBuf), isRu ? "Стр. %zu / %zu" : "Page %zu / %zu",
-		              activeSlice.clampedPage + 1, activeSlice.totalPages);
-		drawCenteredText(labelFont, center.x, yLine3, pageBuf,
-		                 Color(196, 182, 148));
-	}
-	
+	// 7. Crisp medieval serif hint gently floating beneath the bronze astrolabe
 	const bool gp = GInput->isGamepadActive();
 	std::string_view hint;
 	if(isRu) {
 		hint = gp
-			? "Отпустить LB: Каст  |  [X]: В прекаст  |  Крестовина: Стр."
-			: "Отпустить: Каст  |  ПКМ: В прекаст  |  Колесо: Стр.";
+			? "Отпустить LB - Сотворить  /  [X] - В прекаст  /  Крестовина - Круг"
+			: "Отпустить - Сотворить  /  ПКМ - В прекаст  /  Колесо мыши - Круг";
 	} else {
 		hint = gp
-			? "Release LB: Cast  |  [X]: Precast  |  D-Pad: Page"
-			: "Release: Cast  |  RMB: Precast  |  Scroll: Page";
+			? "Release LB - Cast  /  [X] - Precast  /  D-Pad - Circle"
+			: "Release - Cast  /  RMB - Precast  /  Scroll - Circle";
 	}
-	drawCenteredText(smallFont, center.x, backdropRect.bottom + 8.f * uiScale,
-	                 hint, Color(224, 210, 178));
+	drawCenteredText(subFont, center.x, center.y + outerR + 22.f * uiScale,
+	                 hint, Color(230, 210, 168));
 }

@@ -43,6 +43,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 // Copyright (c) 1999-2000 ARKANE Studios SA. All rights reserved
 
 #include "gui/Text.h"
+#include "gui/hud/MagicWheel.h"
 
 #include <sstream>
 #include <utility>
@@ -488,6 +489,8 @@ void ARX_Text_Close() {
 
 	FontCache::releaseFont(g_iconFont);
 	g_iconFont = nullptr;
+	
+	g_magicWheelGui.releaseFonts();
 	
 	FontCache::shutdown();
 }
