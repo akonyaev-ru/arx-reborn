@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/media/banner.png" width="100%" alt="Arx Reborn — современный ремастер Arx Fatalis" />
+  <img src="docs/media/banner.jpg" width="100%" alt="Arx Reborn — современный ремастер Arx Fatalis" />
 </p>
 
 <h2 align="center">Arx Reborn</h2>
