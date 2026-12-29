@@ -63,6 +63,8 @@
 
 #include "math/RandomVector.h"
 
+#include "physics/Collisions.h"
+
 #include "scene/GameSound.h"
 #include "scene/Interactive.h"
 
@@ -1491,6 +1493,138 @@ void StealthGauge::draw() {
 }
 
 bool PLAYER_INTERFACE_SHOW = true;
+bool g_forceLootHighlight = false;
+
+static void drawWorldLootHighlight() {
+	
+	if(!config.interface.remasterQoL || cinematicBorder.isActive()
+	   || (player.Interface & INTER_PLAYERBOOK) || !entities.player()) {
+		return;
+	}
+	
+	const bool altHeld = GInput->isKeyPressed(Keyboard::Key_LeftAlt)
+	                     || GInput->isKeyPressed(Keyboard::Key_RightAlt)
+	                     || g_forceLootHighlight;
+	if(!altHeld) {
+		return;
+	}
+	
+	Font * labelFont = hFontDebug ? hFontDebug : hFontInGame;
+	if(!labelFont) {
+		return;
+	}
+	
+	struct LootTag {
+		float distSq;
+		float cx;
+		float bottomY;
+		std::string text;
+		bool isGold;
+	};
+	
+	constexpr float kMaxRange = 520.f;
+	constexpr float kMaxRangeSq = kMaxRange * kMaxRange;
+	const Vec3f eyePos = g_camera ? g_camera->m_pos : player.pos;
+	
+	std::vector<LootTag> tags;
+	for(Entity & io : entities(IO_ITEM)) {
+		const Vec3f delta = io.pos - player.pos;
+		const float distSq = glm::dot(delta, delta);
+		const bool isInteractive = (io.gameFlags & GFLAG_INTERACTIVITY) != 0;
+		const bool isInScene = (io.show == SHOW_FLAG_IN_SCENE);
+		const bool isMovable = (io.ioflags & IO_MOVABLE) != 0;
+		if(!remaster_qol::isWorldLootHighlightable(true, isInteractive, isInScene, isMovable, distSq, kMaxRangeSq)) {
+			continue;
+		}
+		if(io.bbox2D.max.x <= io.bbox2D.min.x || io.bbox2D.max.y <= io.bbox2D.min.y) {
+			continue;
+		}
+		if(io.bbox2D.max.x < 0.f || io.bbox2D.min.x > float(g_size.width())
+		   || io.bbox2D.max.y < 0.f || io.bbox2D.min.y > float(g_size.height())) {
+			continue;
+		}
+		if(io.locname.empty()) {
+			continue;
+		}
+		
+		Vec3f hit(0.f);
+		if(!IO_Visible(eyePos, io.pos + Vec3f(0.f, -22.f, 0.f), &hit)) {
+			continue;
+		}
+		
+		std::string text;
+		const bool isGold = (io.ioflags & IO_GOLD) != 0;
+		if(isGold && io._itemdata->price > 0) {
+			text = std::to_string(io._itemdata->price) + " ";
+		}
+		text += getLocalised(io.locname);
+		if(!isGold && io._itemdata->count > 1) {
+			text += " x" + std::to_string(io._itemdata->count);
+		}
+		if(text.empty()) {
+			continue;
+		}
+		
+		const float cx = (io.bbox2D.min.x + io.bbox2D.max.x) * 0.5f;
+		const float bottomY = std::max(34.f, io.bbox2D.min.y - 6.f);
+		tags.push_back({ distSq, cx, bottomY, std::move(text), isGold });
+	}
+	
+	if(tags.empty()) {
+		return;
+	}
+	
+	std::sort(tags.begin(), tags.end(), [](const LootTag & a, const LootTag & b) {
+		return a.distSq < b.distSq;
+	});
+	if(tags.size() > 14u) {
+		tags.resize(14u);
+	}
+	
+	const float lineH = float(labelFont->getLineHeight());
+	const float pillH = std::max(float(labelFont->getSize()) + 8.f, lineH + 4.f);
+	
+	std::vector<Rectf> placed;
+	placed.reserve(tags.size());
+	
+	UseRenderState state(render2D().blend(BlendSrcAlpha, BlendInvSrcAlpha));
+	for(const LootTag & tag : tags) {
+		const Font::TextSize ts = labelFont->getTextSize(tag.text);
+		const float pillW = float(ts.width()) + 16.f;
+		float left = std::clamp(tag.cx - pillW * 0.5f, 8.f, std::max(8.f, float(g_size.width()) - pillW - 8.f));
+		float top = std::clamp(tag.bottomY - pillH, 8.f, std::max(8.f, float(g_size.height()) - pillH - 8.f));
+		
+		// Push overlapping labels neatly upward so clustered loot stays readable
+		for(int iter = 0; iter < 6; ++iter) {
+			Rectf candidate(left, top, left + pillW, top + pillH);
+			bool overlap = false;
+			for(const Rectf & prev : placed) {
+				if(candidate.overlaps(prev)) {
+					top = std::max(8.f, prev.top - pillH - 3.f);
+					overlap = true;
+					break;
+				}
+			}
+			if(!overlap) {
+				break;
+			}
+		}
+		
+		Rectf box(left, top, left + pillW, top + pillH);
+		placed.push_back(box);
+		
+		const Color bg(10, 12, 18, 215);
+		const Color border = tag.isGold ? Color(246, 206, 98, 225) : Color(218, 184, 108, 205);
+		const Color textCol = tag.isGold ? Color(255, 228, 134) : Color(244, 238, 222);
+		EERIEDrawFill2DRectDegrad(box.topLeft(), box.bottomRight(), 0.005f, bg, bg);
+		drawLineRectangle(box, 0.004f, border);
+		
+		const int textX = int(std::round(box.left + (pillW - float(ts.width())) * 0.5f)) - ts.start();
+		const int textY = int(std::round(box.top + (pillH - lineH) * 0.5f));
+		labelFont->draw(textX, textY, tag.text, textCol);
+	}
+	
+}
 
 PlayerInterfaceFader::PlayerInterfaceFader()
 	: m_direction(0)
@@ -1641,6 +1775,8 @@ void HudRoot::draw() {
 	
 	UseRenderState state(render2D());
 	UseTextureState textureState(getInterfaceTextureFilter(), TextureStage::WrapClamp);
+	
+	drawWorldLootHighlight();
 	
 	if(player.Interface & INTER_COMBATMODE) {
 		hitStrengthGauge.draw();

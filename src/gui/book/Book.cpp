@@ -27,6 +27,7 @@
 
 #include "animation/AnimationRender.h"
 #include "core/Application.h"
+#include "core/Config.h"
 #include "core/Core.h"
 #include "core/GameTime.h"
 #include "core/Localisation.h"
@@ -35,6 +36,7 @@
 #include "game/Inventory.h"
 #include "game/Levels.h"
 #include "game/Player.h"
+#include "game/magic/Precast.h"
 #include "game/magic/RuneDraw.h"
 #include "graphics/Draw.h"
 #include "graphics/Renderer.h"
@@ -44,9 +46,11 @@
 #include "gui/Cursor.h"
 #include "gui/Hud.h"
 #include "gui/MiniMap.h"
+#include "gui/Notification.h"
 #include "gui/Speech.h"
 #include "gui/TextManager.h"
 #include "gui/hud/PlayerInventory.h"
+#include "gui/hud/RemasterQoL.h"
 #include "input/Input.h"
 #include "scene/GameSound.h"
 #include "scene/Interactive.h"
@@ -1391,7 +1395,9 @@ void SpellsPage::drawSpells() const {
 	
 	Vec2f tmpPos(0.f);
 	
-	for(const SPELL_ICON & spellInfo : spellicons) {
+	for(size_t spellIdx = 0; spellIdx < std::size(spellicons); ++spellIdx) {
+		
+		const SPELL_ICON & spellInfo = spellicons[spellIdx];
 		
 		if(spellInfo.level != (m_currentTab + 1) || spellInfo.bSecret || !player.hasAllRunes(spellInfo.symbols)) {
 			continue;
@@ -1435,7 +1441,18 @@ void SpellsPage::drawSpells() const {
 			if(flyingover) {
 				color = Color::white;
 				
-				if(eeMouseDown1()) {
+				const bool quickPrecastClick = config.interface.remasterQoL
+				                               && (eeMouseDown2()
+				                                   || (eeMouseDown1() && GInput->actionPressed(CONTROLS_CUST_STEALTHMODE)));
+				if(quickPrecastClick) {
+					const SpellType st = SpellType(spellIdx);
+					ARX_SPELLS_Precast_Add(st, std::max(1L, long(player.spellLevel())), 0, 0);
+					ARX_SOUND_PlaySFX(g_snd.SPELL_CREATE_FIELD);
+					const bool isRu = (config.interface.language.compare(0, 2, "ru") == 0);
+					std::string msg = isRu ? "В быстрый слот: " : "Added to precast: ";
+					msg += getLocalised(spellInfo.name);
+					notification_add(std::move(msg));
+				} else if(eeMouseDown1()) {
 					player.SpellToMemorize.bSpell = true;
 					
 					arx_assert(std::size(player.SpellToMemorize.iSpellSymbols) == std::size(spellInfo.symbols));
@@ -1505,16 +1522,31 @@ void QuestBookPage::manage() {
 	
 	// Cache the questbook data
 	if(m_questBook.type() == Note::Undefined) {
-		std::string text;
-		for(std::string_view entry : g_playerQuestLogEntries) {
-			std::string_view quest = getLocalised(entry);
-			if(!quest.empty()) {
-				text += quest;
-				text += "\n\n";
+		if(config.interface.remasterQoL) {
+			std::vector<std::string> localized;
+			localized.reserve(g_playerQuestLogEntries.size());
+			for(std::string_view entry : g_playerQuestLogEntries) {
+				std::string_view quest = getLocalised(entry);
+				if(!quest.empty()) {
+					localized.emplace_back(quest);
+				}
 			}
+			const bool isRu = (config.interface.language.compare(0, 2, "ru") == 0);
+			std::string text = remaster_qol::formatStructuredQuestBook(localized, isRu);
+			m_questBook.setData(Note::QuestBook, text);
+			m_questBook.setPage(0);
+		} else {
+			std::string text;
+			for(std::string_view entry : g_playerQuestLogEntries) {
+				std::string_view quest = getLocalised(entry);
+				if(!quest.empty()) {
+					text += quest;
+					text += "\n\n";
+				}
+			}
+			m_questBook.setData(Note::QuestBook, text);
+			m_questBook.setPage(m_questBook.pageCount() - 1);
 		}
-		m_questBook.setData(Note::QuestBook, text);
-		m_questBook.setPage(m_questBook.pageCount() - 1);
 	}
 	
 	m_questBook.manageActions();

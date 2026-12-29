@@ -634,6 +634,7 @@ ARX_PROGRAM_OPTION_ARG("remaster-physics", "", "Override remaster NPC physics & 
 static bool g_sandboxNpcScene = false;
 static bool g_sandboxWeaponsShowcase = false;
 static bool g_sandboxQolShowcase = false;
+static bool g_sandboxUxShowcase = false;
 static void enableSandboxNpcScene() {
 	g_sandboxNpcScene = true;
 	if(g_areaToLoad == AreaId(10)) {
@@ -649,9 +650,14 @@ static void enableSandboxQolShowcase() {
 	g_sandboxQolShowcase = true;
 	enableSandboxNpcScene();
 }
+static void enableSandboxUxShowcase() {
+	g_sandboxUxShowcase = true;
+	enableSandboxNpcScene();
+}
 ARX_PROGRAM_OPTION("sandbox-npc", "", "Start an interactive playable NPC physics & animation showcase scene", &enableSandboxNpcScene)
 ARX_PROGRAM_OPTION("sandbox-weapons", "", "Start 1st-person weapon, shield, barrel & potion 3D showcase", &enableSandboxWeaponsShowcase)
 ARX_PROGRAM_OPTION("sandbox-qol", "", "Start Wave 3 QoL HUD showcase (Light Gem + Precast quick-slots)", &enableSandboxQolShowcase)
+ARX_PROGRAM_OPTION("sandbox-ux", "", "Start v0.5 UX 2026 showcase ([Alt] loot highlight + Sort button + stat comparison)", &enableSandboxUxShowcase)
 
 static void setupInteractiveNpcSandbox() {
 	const Vec3f startFeet = player.basePosition();
@@ -871,6 +877,40 @@ static void setupInteractiveNpcSandbox() {
 		ARX_SPELLS_Precast_Add(SPELL_FIREBALL, 5, 0, 0);
 		ARX_SPELLS_Precast_Add(SPELL_HEAL, 5, 0, 0);
 		ARX_SPELLS_Precast_Add(SPELL_INCINERATE, 8, 0, 0);
+	}
+	
+	if(g_sandboxUxShowcase) {
+		ResetPlayerInterface();
+		g_forceLootHighlight = true;
+		TRUE_PLAYER_MOUSELOOK_ON = false;
+		player.Interface |= INTER_INVENTORY;
+		g_playerInventoryHud.resetPos();
+		Vec3f lootPos;
+		if(snapFloor(startFeet + fwd * 140.f - right * 68.f, lootPos)) {
+			if(Entity * pot = AddItem("graph/obj3d/interactive/items/magic/potion_life/potion_life")) {
+				pot->scriptload = 1;
+				SendInitScriptEvent(pot);
+				pot->show = SHOW_FLAG_IN_SCENE;
+				pot->pos = pot->initpos = lootPos;
+			}
+		}
+		if(snapFloor(startFeet + fwd * 165.f - right * 105.f, lootPos)) {
+			if(Entity * key = AddItem("graph/obj3d/interactive/items/quest_item/key_base/key_base")) {
+				key->scriptload = 1;
+				SendInitScriptEvent(key);
+				key->show = SHOW_FLAG_IN_SCENE;
+				key->pos = key->initpos = lootPos;
+			}
+		}
+		if(snapFloor(startFeet + fwd * 155.f - right * 28.f, lootPos)) {
+			if(Entity * sw = AddItem("graph/obj3d/interactive/items/weapons/long_sword_jeweld/long_sword_jeweld")) {
+				sw->scriptload = 1;
+				SendInitScriptEvent(sw);
+				sw->show = SHOW_FLAG_IN_SCENE;
+				sw->pos = sw->initpos = lootPos;
+			}
+		}
+		player.desiredangle = player.angle = Anglef(26.f, bestYaw, 0.f);
 	}
 }
 

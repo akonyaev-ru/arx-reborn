@@ -29,6 +29,9 @@ class RemasterQoLTest final : public CppUnit::TestFixture {
 	CPPUNIT_TEST(stealthExposureCurveAndThresholdTest);
 	CPPUNIT_TEST(keyClassNameAndDoorSpecMatchingTest);
 	CPPUNIT_TEST(precastHotkeyBadgeFormattingTest);
+	CPPUNIT_TEST(equipmentComparisonFormattingTest);
+	CPPUNIT_TEST(structuredQuestBookFormattingTest);
+	CPPUNIT_TEST(worldLootHighlightFilterTest);
 	CPPUNIT_TEST_SUITE_END();
 	
 public:
@@ -36,6 +39,9 @@ public:
 	void stealthExposureCurveAndThresholdTest();
 	void keyClassNameAndDoorSpecMatchingTest();
 	void precastHotkeyBadgeFormattingTest();
+	void equipmentComparisonFormattingTest();
+	void structuredQuestBookFormattingTest();
+	void worldLootHighlightFilterTest();
 	
 };
 

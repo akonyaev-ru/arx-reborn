@@ -436,5 +436,6 @@ public:
 extern HudRoot g_hudRoot;
 
 extern bool PLAYER_INTERFACE_SHOW;
+extern bool g_forceLootHighlight;
 
 #endif // ARX_GUI_HUD_H

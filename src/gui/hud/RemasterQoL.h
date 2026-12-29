@@ -25,6 +25,7 @@
 #include <cmath>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "graphics/Color.h"
 
@@ -192,6 +193,106 @@ inline std::string formatPrecastHotkeyBadge(std::string_view rawKeyName, size_t 
 		return fallback;
 	}
 	return upper;
+}
+
+/*!
+ * Formats a concise stat comparison suffix for equipment tooltips (e.g. " [Урон: 14 (+4) | Броня: 6 (-1)]").
+ * Only non-zero stats (either on the hovered item or the currently equipped item) are emitted.
+ */
+inline std::string formatEquipmentComparisonSuffix(float itemDamage, float equippedDamage,
+                                                   float itemArmor, float equippedArmor,
+                                                   float itemMagicRes, float equippedMagicRes,
+                                                   bool hasEquippedPeer, bool isRussian) {
+	auto appendStat = [&](std::string & out, const char * labelRu, const char * labelEn,
+	                      float val, float eqVal) {
+		const int iv = int(std::lround(val));
+		const int ie = hasEquippedPeer ? int(std::lround(eqVal)) : 0;
+		if(iv == 0 && ie == 0) {
+			return;
+		}
+		if(!out.empty()) {
+			out += " | ";
+		}
+		out += isRussian ? labelRu : labelEn;
+		out += ": ";
+		out += std::to_string(iv);
+		if(hasEquippedPeer) {
+			const int delta = iv - ie;
+			if(delta > 0) {
+				out += " (+";
+				out += std::to_string(delta);
+				out += ')';
+			} else if(delta < 0) {
+				out += " (";
+				out += std::to_string(delta);
+				out += ')';
+			}
+		}
+	};
+	
+	std::string body;
+	appendStat(body, "Урон", "DMG", itemDamage, equippedDamage);
+	appendStat(body, "Броня", "AC", itemArmor, equippedArmor);
+	appendStat(body, "Маг.защ", "MRes", itemMagicRes, equippedMagicRes);
+	if(body.empty()) {
+		return std::string();
+	}
+	return " [" + body + "]";
+}
+
+/*!
+ * Formats quest log entries in reverse chronological order (newest active objectives first)
+ * with deduplication and clean visual numbering for QuestBookPage.
+ */
+inline std::string formatStructuredQuestBook(const std::vector<std::string> & localizedEntries,
+                                             bool isRussian) {
+	std::vector<std::string> unique;
+	unique.reserve(localizedEntries.size());
+	for(const std::string & raw : localizedEntries) {
+		std::string trimmed = raw;
+		while(!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.front()))) {
+			trimmed.erase(trimmed.begin());
+		}
+		while(!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.back()))) {
+			trimmed.pop_back();
+		}
+		if(trimmed.empty()) {
+			continue;
+		}
+		if(std::find(unique.begin(), unique.end(), trimmed) == unique.end()) {
+			unique.push_back(std::move(trimmed));
+		}
+	}
+	if(unique.empty()) {
+		return std::string();
+	}
+	
+	std::string out;
+	const size_t total = unique.size();
+	for(size_t i = total; i > 0; --i) {
+		const size_t number = i;
+		out += isRussian ? "— Запись #" : "— Entry #";
+		out += std::to_string(number);
+		if(i == total) {
+			out += isRussian ? " (последняя) —\n" : " (latest) —\n";
+		} else {
+			out += " —\n";
+		}
+		out += unique[i - 1];
+		if(i > 1) {
+			out += "\n\n";
+		}
+	}
+	return out;
+}
+
+/*!
+ * Strict filter for [Alt] world loot highlighting: allows only pickable in-scene items
+ * within range; never reveals hidden switches, levers, fixtures, or distant spoilers.
+ */
+inline bool isWorldLootHighlightable(bool isItem, bool isInteractive, bool isInScene,
+                                     bool isMovable, float distSq, float maxDistSq) noexcept {
+	return isItem && isInteractive && isInScene && !isMovable && distSq <= maxDistSq;
 }
 
 } // namespace remaster_qol

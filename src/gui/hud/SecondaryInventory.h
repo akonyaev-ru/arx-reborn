@@ -109,6 +109,7 @@ public:
 	[[nodiscard]] bool isVisible() const noexcept;
 	[[nodiscard]] bool isOpen() const noexcept;
 	[[nodiscard]] bool isOpen(const Entity * container) const noexcept;
+	[[nodiscard]] Entity * container() const noexcept { return m_open ? m_container : nullptr; }
 	
 	void clear(const Entity * container);
 	

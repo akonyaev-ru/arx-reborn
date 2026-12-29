@@ -106,3 +106,52 @@ void RemasterQoLTest::precastHotkeyBadgeFormattingTest() {
 	CPPUNIT_ASSERT_EQUAL(std::string("2"), formatPrecastHotkeyBadge("---", 1));
 	CPPUNIT_ASSERT_EQUAL(std::string("3"), formatPrecastHotkeyBadge("Space", 2));
 }
+
+void RemasterQoLTest::equipmentComparisonFormattingTest() {
+	using namespace remaster_qol;
+	
+	// Better sword vs equipped sword
+	CPPUNIT_ASSERT_EQUAL(std::string(" [Урон: 14 (+4)]"),
+	                     formatEquipmentComparisonSuffix(14.f, 10.f, 0.f, 0.f, 0.f, 0.f, true, true));
+	// Worse armor + better magic resist in English
+	CPPUNIT_ASSERT_EQUAL(std::string(" [AC: 5 (-2) | MRes: 10 (+10)]"),
+	                     formatEquipmentComparisonSuffix(0.f, 0.f, 5.f, 7.f, 10.f, 0.f, true, false));
+	// Empty slot (no peer) shows raw stats without delta
+	CPPUNIT_ASSERT_EQUAL(std::string(" [Урон: 8]"),
+	                     formatEquipmentComparisonSuffix(8.f, 0.f, 0.f, 0.f, 0.f, 0.f, false, true));
+	// Zero stats -> empty suffix
+	CPPUNIT_ASSERT_EQUAL(std::string(),
+	                     formatEquipmentComparisonSuffix(0.f, 0.f, 0.f, 0.f, 0.f, 0.f, false, true));
+}
+
+void RemasterQoLTest::structuredQuestBookFormattingTest() {
+	using namespace remaster_qol;
+	
+	const std::vector<std::string> raw = {
+		"  Найти ключ от камеры  ",
+		"",
+		"Найти ключ от камеры",
+		"Поговорить с Культаром"
+	};
+	const std::string formatted = formatStructuredQuestBook(raw, true);
+	// Newest entry (#2) appears first, duplicate removed
+	const size_t posLatest = formatted.find("Запись #2 (последняя)");
+	const size_t posOlder = formatted.find("Запись #1");
+	CPPUNIT_ASSERT(posLatest != std::string::npos);
+	CPPUNIT_ASSERT(posOlder != std::string::npos);
+	CPPUNIT_ASSERT(posLatest < posOlder);
+	CPPUNIT_ASSERT(formatted.find("Поговорить с Культаром") < formatted.find("Найти ключ от камеры"));
+}
+
+void RemasterQoLTest::worldLootHighlightFilterTest() {
+	using namespace remaster_qol;
+	
+	const float maxSq = 520.f * 520.f;
+	CPPUNIT_ASSERT(isWorldLootHighlightable(true, true, true, false, 100.f * 100.f, maxSq));
+	// Never highlight switches/fixtures (isItem=false), movable stools, non-interactive, or far items
+	CPPUNIT_ASSERT(!isWorldLootHighlightable(false, true, true, false, 50.f * 50.f, maxSq));
+	CPPUNIT_ASSERT(!isWorldLootHighlightable(true, true, true, true, 50.f * 50.f, maxSq));
+	CPPUNIT_ASSERT(!isWorldLootHighlightable(true, false, true, false, 50.f * 50.f, maxSq));
+	CPPUNIT_ASSERT(!isWorldLootHighlightable(true, true, false, false, 50.f * 50.f, maxSq));
+	CPPUNIT_ASSERT(!isWorldLootHighlightable(true, true, true, false, 600.f * 600.f, maxSq));
+}

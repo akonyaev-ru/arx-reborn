@@ -1768,6 +1768,41 @@ void ArxGame::manageEntityDescription() {
 		   << std::fixed << std::setw(3) << std::setprecision(0) << temp->durability << "/" << temp->max_durability;
 	}
 	
+	if(config.interface.remasterQoL && (temp->ioflags & IO_ITEM) && temp->_itemdata->equipitem) {
+		int compareSlot = -1;
+		if(temp->type_flags & (OBJECT_TYPE_WEAPON | OBJECT_TYPE_DAGGER | OBJECT_TYPE_1H | OBJECT_TYPE_2H | OBJECT_TYPE_BOW)) {
+			compareSlot = EQUIP_SLOT_WEAPON;
+		} else if(temp->type_flags & OBJECT_TYPE_SHIELD) {
+			compareSlot = EQUIP_SLOT_SHIELD;
+		} else if(temp->type_flags & OBJECT_TYPE_ARMOR) {
+			compareSlot = EQUIP_SLOT_ARMOR;
+		} else if(temp->type_flags & OBJECT_TYPE_HELMET) {
+			compareSlot = EQUIP_SLOT_HELMET;
+		} else if(temp->type_flags & OBJECT_TYPE_LEGGINGS) {
+			compareSlot = EQUIP_SLOT_LEGGINGS;
+		}
+		if(compareSlot >= 0) {
+			Entity * eq = entities.get(player.equiped[compareSlot]);
+			if(eq != temp) {
+				const IO_EQUIPITEM * itEq = temp->_itemdata->equipitem;
+				const IO_EQUIPITEM * curEq = (eq && (eq->ioflags & IO_ITEM)) ? eq->_itemdata->equipitem : nullptr;
+				const bool hasPeer = (curEq != nullptr);
+				const bool isRu = (config.interface.language.compare(0, 2, "ru") == 0);
+				std::string cmp = remaster_qol::formatEquipmentComparisonSuffix(
+					itEq->elements[IO_EQUIPITEM_ELEMENT_Damages].value,
+					hasPeer ? curEq->elements[IO_EQUIPITEM_ELEMENT_Damages].value : 0.f,
+					itEq->elements[IO_EQUIPITEM_ELEMENT_Armor_Class].value,
+					hasPeer ? curEq->elements[IO_EQUIPITEM_ELEMENT_Armor_Class].value : 0.f,
+					itEq->elements[IO_EQUIPITEM_ELEMENT_Resist_Magic].value,
+					hasPeer ? curEq->elements[IO_EQUIPITEM_ELEMENT_Resist_Magic].value : 0.f,
+					hasPeer, isRu);
+				if(!cmp.empty()) {
+					ss << cmp;
+				}
+			}
+		}
+	}
+	
 	s32 x = util::to<s32>(120.f * g_sizeRatio.x);
 	s32 y = util::to<s32>(14.f * g_sizeRatio.y);
 	s32 w = util::to<s32>(620.f * g_sizeRatio.x);
@@ -1871,23 +1906,39 @@ void ArxGame::manageEditorControls() {
 		   && (FlyingOverIO->ioflags & IO_ITEM)
 		   && bOk
 		   && GInput->actionPressed(CONTROLS_CUST_STEALTHMODE)
-		   && !g_playerInventoryHud.containsPos(DANAEMouse)
 		   && !ARX_INTERFACE_MouseInBook()
 		) {
-			
-			if(FlyingOverIO->ioflags & IO_GOLD) {
-				ARX_SOUND_PlayInterface(g_snd.GOLD);
+			Entity * secondary = g_secondaryInventoryHud.container();
+			const bool canQuickTransferContainer = config.interface.remasterQoL
+			                                       && secondary && secondary->inventory
+			                                       && !(secondary->ioflags & IO_SHOP)
+			                                       && !(player.Interface & INTER_STEAL);
+			if(canQuickTransferContainer && container == entities.player() && g_playerInventoryHud.containsPos(DANAEMouse)) {
+				if(secondary->inventory->insert(FlyingOverIO)) {
+					ARX_SOUND_PlayInterface(g_snd.INVSTD);
+					FlyingOverIO = nullptr;
+				}
+			} else if(canQuickTransferContainer && container == secondary && g_secondaryInventoryHud.containsPos(DANAEMouse)) {
+				if(entities.player()->inventory->insert(FlyingOverIO)) {
+					ARX_INVENTORY_IdentifyIO(FlyingOverIO);
+					ARX_SOUND_PlayInterface(g_snd.INVSTD);
+					FlyingOverIO = nullptr;
+				}
+			} else if(!g_playerInventoryHud.containsPos(DANAEMouse)) {
+				if(FlyingOverIO->ioflags & IO_GOLD) {
+					ARX_SOUND_PlayInterface(g_snd.GOLD);
+				}
+				
+				ARX_SOUND_PlayInterface(g_snd.INVSTD);
+				
+				while(FlyingOverIO && entities.player()->inventory->insert(FlyingOverIO)) {
+					FlyingOverIO = InterClick(DANAEMouse);
+					ARX_INVENTORY_IdentifyIO(FlyingOverIO);
+				}
+				// If there is no space, leave the item where it is
+				
+				FlyingOverIO = nullptr;
 			}
-			
-			ARX_SOUND_PlayInterface(g_snd.INVSTD);
-			
-			while(FlyingOverIO && entities.player()->inventory->insert(FlyingOverIO)) {
-				FlyingOverIO = InterClick(DANAEMouse);
-				ARX_INVENTORY_IdentifyIO(FlyingOverIO);
-			}
-			// If there is no space, leave the item where it is
-			
-			FlyingOverIO = nullptr;
 		}
 	}
 	

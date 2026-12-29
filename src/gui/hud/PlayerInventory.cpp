@@ -29,11 +29,15 @@
 #include "game/Item.h"
 #include "game/Player.h"
 #include "graphics/Draw.h"
+#include "graphics/DrawLine.h"
 #include "graphics/data/TextureContainer.h"
+#include "graphics/font/Font.h"
 #include "gui/Cursor.h"
 #include "gui/Dragging.h"
 #include "gui/Hud.h"
 #include "gui/Interface.h"
+#include "gui/Notification.h"
+#include "gui/Text.h"
 #include "input/Input.h"
 #include "scene/GameSound.h"
 #include "scene/Interactive.h"
@@ -354,6 +358,54 @@ void PlayerInventoryHud::draw() {
 			offsetY += bagOffsetY;
 		}
 		
+	}
+	
+	// Remaster QoL: compact Sort & Stack button [R] anchored neatly above the top-right edge of the open bag
+	if(config.interface.remasterQoL && !m_isClosing && m_inventoryY == 0
+	   && (player.Interface & (INTER_INVENTORY | INTER_INVENTORYALL))
+	   && !(player.Interface & INTER_COMBATMODE) && !g_draggedEntity && entities.player()->inventory) {
+		Font * btnFont = hFontDebug ? hFontDebug : hFontInGame;
+		if(btnFont) {
+			const bool isRu = (config.interface.language.compare(0, 2, "ru") == 0);
+			const std::string_view label = isRu ? "Сорт [R]" : "Sort [R]";
+			const Font::TextSize ts = btnFont->getTextSize(label);
+			const float lineH = float(btnFont->getLineHeight());
+			const float btnW = float(ts.width()) + 16.f;
+			const float btnH = std::max(float(btnFont->getSize()) + 8.f, lineH + 4.f);
+			
+			Vec2f anchorPos = anchorPosition();
+			float topY = anchorPos.y - 5.f * m_scale;
+			if(player.Interface & INTER_INVENTORYALL) {
+				topY += std::floor(float(entities.player()->inventory->bags() - 1) * (-121.f * m_scale));
+			}
+			const float rightX = anchorPos.x + m_bagSize.x * m_scale - 6.f * m_scale;
+			const Rectf btnRect(rightX - btnW, topY - btnH - 4.f, rightX, topY - 4.f);
+			const bool hovered = btnRect.contains(Vec2f(DANAEMouse));
+			
+			{
+				UseRenderState state(render2D().blend(BlendSrcAlpha, BlendInvSrcAlpha));
+				const Color bg = hovered ? Color(28, 34, 46, 230) : Color(12, 15, 22, 210);
+				const Color border = hovered ? Color(248, 214, 122, 240) : Color(212, 174, 96, 185);
+				const Color textCol = hovered ? Color(255, 242, 198) : Color(236, 224, 194);
+				EERIEDrawFill2DRectDegrad(btnRect.topLeft(), btnRect.bottomRight(), 0.004f, bg, bg);
+				drawLineRectangle(btnRect, 0.003f, border);
+				const int textX = int(std::round(btnRect.left + (btnW - float(ts.width())) * 0.5f)) - ts.start();
+				const int textY = int(std::round(btnRect.top + (btnH - lineH) * 0.5f));
+				btnFont->draw(textX, textY, label, textCol);
+			}
+			
+			if(hovered) {
+				cursorSetInteraction();
+			}
+			const bool triggerSort = (hovered && eeMouseUp1())
+			                         || (!BLOCK_PLAYER_CONTROLS && !(player.Interface & INTER_PLAYERBOOK)
+			                             && GInput->isKeyPressedNowPressed(Keyboard::Key_R));
+			if(triggerSort) {
+				entities.player()->inventory->optimize();
+				ARX_SOUND_PlayInterface(g_snd.BACKPACK, Random::getf(0.95f, 1.05f));
+				notification_add(isRu ? "Инвентарь упорядочен" : "Inventory sorted");
+			}
+		}
 	}
 	
 }
