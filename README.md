@@ -1,41 +1,148 @@
-# Arx Reborn `0.4-beta`
+<p align="center">
+  <img src="docs/media/banner.png" width="100%" alt="Arx Reborn — современный ремастер Arx Fatalis" />
+</p>
 
-Modern open-source remaster fork of **Arx Fatalis** (built on **Arx Libertatis**) targeting **macOS Apple Silicon (Metal)** and **Windows x64 (Vulkan / D3D12 via SDL3 `SDL_GPU`)**, preserving 100% of Arkane Studios' original art direction and save-file compatibility (`v1.005`).
+<h2 align="center">Arx Reborn</h2>
 
-Licensed under **GPL-3.0-or-later** with Arkane Studios' original additional terms — see [COPYING](COPYING), [LICENSE](LICENSE), and [AUTHORS](AUTHORS). You need your own legal copy of *Arx Fatalis* (Steam or GOG) for the original `.pak` game data files.
+<p align="center">
+  Современный кроссплатформенный ремастер культовой RPG <b>Arx Fatalis</b> (2002) под <b>macOS Apple Silicon (Metal)</b> и <b>Windows x64 (Vulkan / D3D12)</b> на базе <b>C++20 + SDL3 SDL_GPU</b>: попиксельное HDR/PBR-освещение с динамическими тенями, <b>4× текстуры</b> всей игры, нативный загрузчик <b>glTF 2.0 (.glb)</b> со <b>142 обновлёнными 3D-моделями</b>, живая физика NPC и пропсов, баллистика прыжков, 3D-акустика <b>EFX/HRTF</b> и современные удобства <b>Immersive Sim</b> — при <b>100% сохранении арт-дирекшна Arkane Studios</b> и совместимости сохранений (<code>v1.005</code>).
+</p>
+
+<table width="100%">
+  <tbody>
+    <tr>
+      <td width="25%" align="center" valign="top"><b>SDL3 Metal / Vulkan</b><br/>Линейный HDR, Cook-Torrance PBR до 32 огней, тени 3072×2048, GTAO, Bloom, Вода 2.0 и ~200 FPS в Retina</td>
+      <td width="25%" align="center" valign="top"><b>4× PBR &amp; 3D .glb</b><br/>8 020 текстур в BC7/BC5/BC1 + 142 3D-модели оружия, щитов, факелов, бочек и зелий в нативном glTF 2.0</td>
+      <td width="25%" align="center" valign="top"><b>Живая физика &amp; Бой</b><br/>Реакции NPC на удары и табуретки, 3D-взгляд, баллистика прыжков, 3D-шлейф клинка и Retina-руны</td>
+      <td width="25%" align="center" valign="top"><b>Immersive Sim QoL</b><br/>Непрерывный Light Gem, умная авто-связка ключей, прекаст-слоты [1][2][3] и автопоиск Steam / GOG</td>
+    </tr>
+  </tbody>
+</table>
+
+<p align="center">
+  <a href="#lighting">Свет &amp; PBR</a> ·
+  <a href="#models">3D-модели .glb</a> ·
+  <a href="#ui-book">4× Retina UI &amp; Книга</a> ·
+  <a href="#qol">Light Gem, Ключи &amp; Магия</a> ·
+  <a href="#physics">Живая физика NPC</a> ·
+  <a href="#performance">Производительность</a> ·
+  <a href="#start">Быстрый старт</a> ·
+  <a href="#credits">Благодарности &amp; Лицензия</a>
+</p>
 
 ---
 
-## Highlights in `0.4-beta`
+<a id="lighting"></a>
+## Освещение, динамические тени и чистота кадра (Было / Стало)
 
-### Graphics & Metal/Vulkan Pipeline
-- **Native `SDL3` + `SDL_GPU` Renderer:** Linear HDR (`R11G11B10_UFLOAT`), Cook-Torrance PBR per-pixel lighting (up to 32 dynamic lights), 4-light `3072×2048` `D16_UNORM` shadow atlas with alpha-cutout & static caster hash caching, GTAO, dual-scale Bloom, volumetric torch fog, and ACES/PBR Neutral filmic tonemapping.
-- **Wave 1 — Frame Purity & Light Physics:** Replaced 2002 floating blob shadows with real GPU shadows, restored Apple TBDR hardware Early-Z on opaque textures (`DDS_ALPHA_MODE_OPAQUE`), added single-pass depth-gated silhouette Edge-AA + CAS without softening 2D Retina UI or `4×` PBR textures, added 3-zone room ambient specular + Water 2.0 Fresnel reflections, fog attenuation on additive fire/magic, and higher decal limits.
-- **Wave 2 — Persistent Room Buffers & Native `glTF 2.0 (.glb)` Mesh Overrides:** Eliminated per-frame CPU vertex buffer locks on dry rooms; added a zero-dependency C++20 `.glb` loader (`--no-glb` for A/B comparison) and Blender remaster pipeline (`tools/remaster_meshes/`) for weapons, shields, torches, barrels, potions, and movable props while keeping `.ftl` authoritative for combat hitboxes and sockets.
-- **Cool Laptop Thermal Profile:** Separate 3D internal render scale (`50%–100%`, default `72%`) with native `100%` Retina 2D HUD/fonts, `BC7/BC5/BC1` hardware DDS texture streaming (`tools/remaster_textures/compress_dds.cpp`), and quality presets (`Eco / Cool Laptop / Ultra`) in **Options → Render**.
+На смену по-вершинному свету и OpenGL 2.1 из 2002 года пришёл нативный рендер **SDL3 `SDL_GPU`** (Metal / Vulkan) с линейным HDR-пайплайном, физически корректными материалами и аппаратной оптимизацией под Apple Silicon.
 
-### Gameplay, Physics, Audio & Immersive Sim QoL
-- **NPC Physics & Ballistic Player Movement:** FPS-independent critically damped hit reactions, 3D gaze tracking with stealth awareness, friendly yielding, thrown-prop stagger/distraction, parabolic jumps with coyote time & jump buffering, and 1st-person melee triangle hit detection + camera impulse + blade trails.
-- **3D Dungeon Acoustics & Retina Rune Casting:** Fixed OpenAL Soft `HRTF` device reset, added room-aware `EFX` reverb presets (chambers, caves, crypts, taverns, underwater), and upgraded rune stroke recognition (`2048`-point HiDPI buffer).
-- **Wave 3 — Immersive Sim QoL (`Options → Interface → Remaster QoL`):**
-  - **Continuous Light Gem:** Stays visible while sneaking/crouching/hidden/invisible, displaying smooth exposure against the exact engine stealth threshold (`50%` notch) and lit-torch warning.
-  - **Smart Auto-Keyring:** Double-clicking locked doors or chests automatically matches keys from your keyring or backpack without ever re-locking unlocked doors.
-  - **Upgraded Precast Quick-Slots `[1][2][3]`:** Keycap badges, live mana affordability colors, mana cost on click, and right-click / `Shift + 1/2/3` slot dismissal (100% save-compatible `SAVED_MAX_PRECAST = 3`).
+<p align="center">
+  <img src="docs/media/compare_lighting.jpg" width="100%" alt="Сравнение освещения, PBR-материалов и теней: Оригинал 2002 против Arx Reborn 0.4" />
+</p>
 
-### Wave 4 — Zero-Config Steam / GOG First-Run Setup
-- Automatic discovery of *Arx Fatalis* installs across **Steam** (including secondary drives parsed from `libraryfolders.vdf`), **GOG Galaxy**, **Heroic**, and macOS `/Applications`.
-- **Interactive First-Run Setup Wizard:** If `.pak` files are not found automatically, Arx Reborn opens a native folder picker (macOS Cocoa `NSOpenPanel` / Windows `SHBrowseForFolderW`), validates `data.pak`, `sfx.pak`, `loc.pak`, `speech.pak`, saves the path to `data.dirs`, and launches immediately without restarting.
-- Diagnostic CLI check: `arx --check-data` and `arx --list-dirs`.
+- **Попиксельный Cook-Torrance PBR-свет (до 32 источников):** сглаженные нормали стен и персонажей, разделение матовой кожи/ткани/камня и металлического блеска стали, кольчуги и золота, мягкий 3-зонный комнатный блик (без «пересвета» в тёмных залах) и **Вода 2.0** с отражением света зала по Френелю.
+- **Динамические тени без квадратных блобов 2002 г.:** 4-источниковый атлас теней `3072×2048` (`D16_UNORM`) с `alpha-cutout` для решёток, 4-tap PCF и послотовым хэш-кэшированием неподвижных источников; висящие квадратные блоб-тени под NPC отключены в режиме GPU-света.
+- **Чёткий кадр без мыла:** однопроходное сглаживание силуэтов `Edge-AA + CAS` по буферу глубины убирает «лесенки» на балках и решётках, сохраняя 100% резкости `4×` PBR-текстур и нативного Retina 2D-интерфейса.
+- **Аппаратный Early-Z и постоянные GPU-буферы комнат:** сухие комнаты подземелий больше не перезаливаются с CPU каждый кадр, а непрозрачная геометрия идёт через отдельные шейдеры без `discard`.
 
 ---
 
-## Quick Start
+<a id="models"></a>
+## Нативный 3D-ремастер `glTF 2.0 (.glb)` — Оружие, щиты и пропсы
 
-1. Own and install **Arx Fatalis** via **Steam** or **GOG**.
-2. Launch **`Arx Reborn.app`** (macOS Apple Silicon) or **`arx.exe`** (Windows x64).
-3. If your copy is in a standard Steam or GOG directory, Arx Reborn detects it automatically. Otherwise, follow the first-run folder picker to point to your *Arx Fatalis* folder once.
+В движок встроен собственный загрузчик `glTF 2.0 (.glb)` на чистом C++20 без сторонних библиотек. Оригинальные `.ftl`-файлы остаются источником правды для хитбоксов, сокетов экипировки и скриптов, а визуальный рендер автоматически подхватывает высокополигональные `.glb`-модели с поддержкой `4×` PBR-текстур и 2-проходной отрисовки от 1-го лица.
 
-### Building from Source (macOS Apple Silicon)
+<p align="center">
+  <img src="docs/media/compare_weapons_3d.jpg" width="100%" alt="Сравнение 3D-моделей: оригинальные .ftl против .glb ремастера в Arx Reborn" />
+</p>
+
+- **142 ремастер-модели `.glb` (`tools/remaster_meshes/`):** все 32 вида оружия (жёсткие кованые фаски `Bevel + WeightedNormal` без размытия гарды), 4 щита, ручные и настенные факелы, бочки (`88 → 1 584` треугольников), все зелья и бутылки, табуретки, стулья, кружки и пропсы `movable/`.
+- **Честный мульти-материальный `4×` AI-PBR:** отдельный проход по 100% NPC, герою, броне, щитам, оружию и иконкам с микрорельефом стали, кольчуги, дерева и кожи.
+- **Мгновенное A/B-сравнение:** флаг `--no-glb` позволяет в любой момент переключиться на оригинальные `.ftl`-модели 2002 года.
+
+---
+
+<a id="ui-book"></a>
+## 4× Retina-интерфейс, книга заклинаний, 3D-руны и катсцены
+
+Весь 2D-интерфейс и шрифты рендерятся в **нативном 100% разрешении экрана** (даже при сниженном внутреннем масштабе 3D-сцены), а логическая вёрстка HUD привязана к оригинальным пропорциям без искажений.
+
+<p align="center">
+  <img src="docs/media/compare_ui_book.jpg" width="100%" alt="Сравнение книги заклинаний и инвентаря: Оригинал 2002 против 4x Retina в Arx Reborn" />
+</p>
+
+- **100% 2D-ассетов в `4×`:** книга заклинаний, лист персонажа, карты подземелий, иконки инвентаря с Retina-ореолом выделения, частицы огня/магии без прямоугольных рамок в HDR Bloom и все 30 `.cin`-фресок бесшовной текстурой до `8192 px` (полноэкранный режим без чёрных полос и швов `256×256`).
+- **Retina-кириллица и ровные меню:** расширенный `2048×2048` атлас FreeType и аккуратная русская вёрстка всех экранов настроек.
+- **Удобное рисование рун на трекпаде и HiDPI:** буфер траектории расширен с `200` до `2048` точек с равномерным прореживанием (хвост сложных рун больше не обрезается) и фильтром микро-дрожания.
+
+---
+
+<a id="qol"></a>
+## Удобства Immersive Sim 2026: Light Gem, автоключ и прекаст `[1][2][3]`
+
+Все улучшения интерфейса управляются одним живым чекбоксом **«Удобства ремастера»** в *Настройки → Интерфейс* (выключение мгновенно возвращает классический HUD 2002 года).
+
+<p align="center">
+  <img src="docs/media/hud_qol_showcase.jpg" width="100%" alt="Light Gem, прекаст-слоты [1][2][3] и меню настроек интерфейса в Arx Reborn 0.4" />
+</p>
+
+- **Непрерывный индикатор освещённости (Light Gem):** при приседе, скрытном шаге, в тени или под невидимостью индикатор не исчезает при выходе на свет, а плавно показывает реальную видимость цветом силуэта и шкалой с белой риской порога обнаружения на `50%` (плюс оранжевое предупреждение, если зажжённый факел выдаёт игрока).
+- **Умный автоключ / авто-связка:** двойной клик по запертой двери или сундуку автоматически проверяет ключи в связке (`g_playerKeyring`) и в рюкзаке, отпирает и открывает замок в один клик с уведомлением — и гарантированно никогда не запирает обратно уже открытые двери.
+- **Прекаст-слоты `[1][2][3]`:** компактные кейкапы клавиш над слотами, цветовая индикация достаточности маны (бирюза / красный / золото), показ стоимости маны по клику, сброс лишнего заклинания по **ПКМ** или **`Shift + 1/2/3`** и отзывчивый кулдаун запуска (`450 мс`) при 100% сохранении формата сейвов (`SAVED_MAX_PRECAST = 3`).
+
+---
+
+<a id="physics"></a>
+## Живая физика NPC, баллистика прыжков, боёвка и 3D-акустика
+
+Модуль `NpcPhysics` работает полностью в рантайме (сейвы `v1.005` не затрагиваются) и переключается в *Настройки → Управление → «Живая физика и реакции NPC»*.
+
+<table width="100%">
+  <tbody>
+    <tr>
+      <td width="50%" align="center" valign="top">
+        <img src="docs/media/physics_pbox.webp" width="100%" alt="Реакция NPC на брошенную табуретку: было и стало" /><br/>
+        <b>Реакция NPC на пропсы и табуретки</b><br/>
+        Полнотельный отклик + отшаг при попадании предметов и пинок мелких пропсов ногами
+      </td>
+      <td width="50%" align="center" valign="top">
+        <img src="docs/media/physics_combat.webp" width="100%" alt="Физика ударов и реакции врагов в бою: было и стало" /><br/>
+        <b>Тактильная боёвка 1-го лица</b><br/>
+        Хитдетекция по 3D-треугольнику, локальный хитстоп, импульс камеры и инерция добивания
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+- **Живые реакции и поведение:** FPS-независимая критически затухающая реакция на удары, 3D-взгляд `Yaw + Pitch` со стелс-защитой, вежливая уступка прохода мирными NPC с автовозвратом и стелс-отвлечение брошенными предметами.
+- **Честные прыжки игрока:** параболическая баллистика с подшагом `≤ 8 мс`, `coyote time` (`110 мс`), буфер прыжка (`120 мс`), авто-подтягивание на уступы и пружина приземления камеры.
+- **Динамическая 3D-акустика (`EFX` + `HRTF`):** починен сброс OpenAL Soft `HRTF`, а вместо одной реверберации на всю игру подключены реальные `.aef`-профили камер, коридоров, пещер, склепов, таверн, города и подводного звука с 6-лучевым замером геометрии помещения.
+
+---
+
+<a id="performance"></a>
+## Производительность и теплопакет («Холодный ноутбук»)
+
+Специально для тонких ноутбуков без вентиляторов (MacBook Air и ультрабуки) внедрены профили **«Эко / Холодный ноутбук / Ультра»**, раздельный масштаб 3D (`50%–100%`, по умолчанию `72%` при нативном `100%` 2D HUD) и аппаратное сжатие текстур `BC7 / BC5 / BC1` (`.dds`) с 2-поточным фоновым стримингом.
+
+| Режим (Apple M5, Retina `2940×1912`, Уровень 2) | Средний кадр | FPS | Пик памяти | Загрузка уровня |
+| --- | ---: | ---: | ---: | ---: |
+| Классический OpenGL 2.1 (без PBR / теней / HDR) | `13.16 мс` | `76.0 FPS` | — | — |
+| **Arx Reborn `0.4-beta`** (`SDL_GPU` Metal · HDR + PBR + Тени + Edge-AA + `.glb` + QoL) | **`4.69–5.04 мс`** | **`198–213 FPS`** | **`1.49–1.58 ГБ`** | **`0.30–0.42 с`** |
+
+---
+
+<a id="start"></a>
+## Быстрый старт (Steam / GOG)
+
+Для запуска нужна ваша легальная копия **Arx Fatalis** в **Steam** или **GOG** (движок использует её `.pak`-архивы и не модифицирует папку Steam).
+
+1. Установите **Arx Fatalis** в **Steam** или **GOG**.
+2. Запустите **`Arx Reborn.app`** (macOS Apple Silicon) или **`arx.exe`** (Windows x64).
+3. Движок сам найдёт игру в стандартных путях **Steam** (включая дополнительные диски из `libraryfolders.vdf`), **GOG Galaxy** и **Heroic**. Если игра лежит в нестандартной папке — откроется нативный мастер первого запуска, проверит `data.pak`, `sfx.pak`, `loc.pak`, `speech.pak`, сохранит путь в `data.dirs` и сразу запустит игру без перезапуска.
+
+### Сборка из исходников (macOS Apple Silicon)
 
 ```bash
 brew install cmake ninja boost freetype sdl3 libepoxy cppunit glm openal-soft
@@ -43,16 +150,29 @@ brew install cmake ninja boost freetype sdl3 libepoxy cppunit glm openal-soft
 ./build-release/arxtest
 ```
 
-### Useful CLI Flags
+### Полезные флаги запуска
 
-- `--check-data` — print detected data directories and `.pak` status and exit.
-- `--data-dir <DIR>` — mount an additional game data or mod directory.
-- `--remaster-quality <0|1|2>` — override thermal preset (`0=Eco`, `1=Cool Laptop`, `2=Ultra`).
-- `--render-scale <50..100>` — override 3D internal render scale (2D HUD stays native Retina).
-- `--no-postprocess` / `--no-glb` — toggle HDR/PBR post-processing or `.glb` mesh overrides for A/B testing.
+- `--check-data` — проверить найденные директории данных и статус `.pak` и выйти.
+- `--data-dir <DIR>` — подключить дополнительную папку с игрой или модом.
+- `--remaster-quality <0|1|2>` — выбрать тепловой профиль (`0=Эко`, `1=Холодный ноутбук`, `2=Ультра`).
+- `--render-scale <50..100>` — масштаб 3D-рендера (2D HUD и шрифты всегда остаются в 100% Retina).
+- `--no-postprocess` / `--no-glb` / `--remaster-physics 0|1` — мгновенное сравнение с классикой.
+
+<details>
+<summary><b>Технические детали, совместимость и состав проекта</b></summary>
+
+- **Стек:** C++20, CMake + Ninja, `SDL3` (`SDL_GPU` Metal/Vulkan + HiDPI), `OpenAL Soft` (`EFX` + `HRTF`), `FreeType`, `GLM`, `Boost`, `zlib`, `stb_image`, `CppUnit` (`54/54` автотестов в Debug и Release на macOS arm64 + Windows x64 CI).
+- **Формат сохранений:** 100% совместимость с `SaveFormat v1.005` (`SAVED_MAX_PRECAST = 3`, физика NPC и QoL не меняют бинарный формат сохранений).
+- **Инструменты генерации ассетов:** `tools/remaster_textures/` (пайплайн `4×` PBR-текстур + конвертер `compress_dds.cpp` в `BC7/BC5/BC1` с `DDS_ALPHA_MODE_OPAQUE`) и `tools/remaster_meshes/` (`ftl_to_json.cpp` + `remaster_ftl_to_glb.py` для Blender 5.3).
+- **Платформы:** macOS 13+ Apple Silicon (`dist/Arx Reborn.app`, borderless fullscreen без захвата отдельного Space — `Cmd+Tab` работает мгновенно) и Windows x64 (`MSVC`, GitHub Actions CI).
+
+</details>
 
 ---
 
-## Credits & License
+<a id="credits"></a>
+## Благодарности и лицензия
 
-Arx Reborn is a fork of [Arx Libertatis](https://arx-libertatis.org/), based on the publicly released *Arx Fatalis* source code by Arkane Studios SA. All source changes are licensed under **GPL-3.0-or-later** (see [COPYING](COPYING) and [LICENSE](LICENSE)).
+- Огромная благодарность команде **[Arx Libertatis](https://arx-libertatis.org/)** — за многолетнюю фундаментальную работу по портированию, очистке и поддержке открытого движка *Arx Fatalis*, на кодовой базе которого вырос **Arx Reborn**.
+- Огромная благодарность **Arkane Studios SA** — за создание *Arx Fatalis* и открытую публикацию исходного кода.
+- Исходный код **Arx Reborn** распространяется по лицензии **GPL-3.0-or-later** с соблюдением оригинальных дополнительных условий Arkane Studios — подробности в файлах [COPYING](COPYING), [LICENSE](LICENSE) и [AUTHORS](AUTHORS).
