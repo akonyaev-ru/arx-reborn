@@ -73,6 +73,7 @@ protected:
 	{ }
 	
 	virtual bool create() = 0;
+	virtual bool tryRestoreFromResource() { return false; }
 	
 	Image::Format m_format;
 	TextureFlags m_flags;

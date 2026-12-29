@@ -125,6 +125,8 @@ public:
 		
 		std::string renderer;
 		bool remasterGraphics;
+		int remasterQuality;
+		int renderScale;
 		
 		bool fullscreen;
 		DisplayMode mode;

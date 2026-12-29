@@ -19,23 +19,23 @@ void main() {
 		return;
 	}
 
-	const float weights[5] = float[5](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+	const float weights[3] = float[3](0.38774, 0.24477, 0.06136);
 	float sum = centerAO * weights[0];
 	float wSum = weights[0];
 	float sharpness = u.dirAndSharpness.z;
 
-	for(int i = 1; i <= 4; i++) {
-		vec2 off = u.dirAndSharpness.xy * float(i);
+	for(int i = 1; i <= 2; i++) {
+		vec2 off = u.dirAndSharpness.xy * (float(i) * 1.45);
 
 		vec2 uvP = clamp(v_uv + off, vec2(0.001), vec2(0.999));
 		float dP = texture(u_depthTex, uvP).r;
-		float wP = weights[i] * exp(-abs(dP - centerDepth) * sharpness);
+		float wP = weights[i] / (1.0 + abs(dP - centerDepth) * sharpness * 2.2);
 		sum += texture(u_aoTex, uvP).r * wP;
 		wSum += wP;
 
 		vec2 uvN = clamp(v_uv - off, vec2(0.001), vec2(0.999));
 		float dN = texture(u_depthTex, uvN).r;
-		float wN = weights[i] * exp(-abs(dN - centerDepth) * sharpness);
+		float wN = weights[i] / (1.0 + abs(dN - centerDepth) * sharpness * 2.2);
 		sum += texture(u_aoTex, uvN).r * wN;
 		wSum += wN;
 	}

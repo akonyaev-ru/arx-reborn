@@ -10,7 +10,7 @@ layout(set = 2, binding = 4) uniform sampler2D u_volTex;
 
 layout(set = 3, binding = 0) uniform TonemapUniforms {
 	vec4 params;      // x = exposure, y = bloomStrength, z = aoStrength, w = gamma
-	vec4 screenSize;  // xy = targetWidth, targetHeight, z = enablePostProcess (1 or 0), w = volStrength
+	vec4 screenSize;  // xy = targetWidth, targetHeight, z = enablePostProcess (>1.5 enables CAS upscale sharpening), w = volStrength
 } u;
 
 layout(location = 0) out vec4 out_color;
@@ -60,8 +60,39 @@ float ign(vec2 pixel) {
 	return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
 }
 
+// 5-tap Reinhard-bounded Contrast-Adaptive Sharpening (CAS) for sub-native 3D Render Scale -> Retina upscale
+vec3 sampleHdrCAS(vec2 uv, float sharpness) {
+	vec3 cM = max(texture(u_hdrTex, uv).rgb, vec3(0.0));
+	float peakM = max(cM.r, max(cM.g, cM.b));
+	if(sharpness <= 0.01 || peakM >= 2.2) {
+		return cM;
+	}
+	vec2 texel = 0.85 / vec2(max(textureSize(u_hdrTex, 0), ivec2(1)));
+	vec3 cN = max(texture(u_hdrTex, clamp(uv - vec2(0.0, texel.y), vec2(0.0005), vec2(0.9995))).rgb, vec3(0.0));
+	vec3 cS = max(texture(u_hdrTex, clamp(uv + vec2(0.0, texel.y), vec2(0.0005), vec2(0.9995))).rgb, vec3(0.0));
+	vec3 cW = max(texture(u_hdrTex, clamp(uv - vec2(texel.x, 0.0), vec2(0.0005), vec2(0.9995))).rgb, vec3(0.0));
+	vec3 cE = max(texture(u_hdrTex, clamp(uv + vec2(texel.x, 0.0), vec2(0.0005), vec2(0.9995))).rgb, vec3(0.0));
+
+	vec3 pM = cM / (1.0 + cM);
+	vec3 pN = cN / (1.0 + cN);
+	vec3 pS = cS / (1.0 + cS);
+	vec3 pW = cW / (1.0 + cW);
+	vec3 pE = cE / (1.0 + cE);
+
+	vec3 mn = min(pM, min(min(pN, pS), min(pW, pE)));
+	vec3 mx = max(pM, max(max(pN, pS), max(pW, pE)));
+	vec3 amp = clamp(min(mn, 1.0 - mx) / max(mx, vec3(1e-4)), vec3(0.0), vec3(1.0));
+	vec3 w = -sqrt(amp) * mix(0.125, 0.20, clamp(sharpness, 0.0, 1.0));
+
+	vec3 pSharp = clamp((pM + (pN + pS + pW + pE) * w) / max(1.0 + 4.0 * w, vec3(0.25)), mn, mx);
+	vec3 cSharp = pSharp / max(vec3(1.0) - pSharp, vec3(1e-4));
+	float highlightFade = 1.0 - smoothstep(1.1, 2.2, peakM);
+	return mix(cM, cSharp, highlightFade);
+}
+
 void main() {
-	vec3 hdr = max(texture(u_hdrTex, v_uv).rgb, vec3(0.0));
+	float casSharpness = clamp(u.screenSize.z - 1.0, 0.0, 1.0);
+	vec3 hdr = sampleHdrCAS(v_uv, casSharpness);
 
 	if(u.screenSize.z < 0.5) {
 		out_color = vec4(clamp(hdr, 0.0, 1.0), 1.0);

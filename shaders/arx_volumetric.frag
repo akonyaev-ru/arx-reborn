@@ -8,6 +8,7 @@ layout(set = 2, binding = 1) uniform sampler2D u_shadowAtlas;
 struct GpuLight {
 	vec4 posRadius; // xyz = world pos, w = falloff end radius
 	vec4 colorInt;  // rgb = linear light color, w = intensity
+	vec4 colorSrgb; // rgb = precomputed sRGB light color, w = unused
 	vec4 meta;      // x = fallstart, y = isDynamic, z = isVolumetric, w = shadowSlot (-1 or 0..3)
 };
 
@@ -40,7 +41,7 @@ vec3 reconstructWorldPos(vec2 uv, float depth) {
 float hgPhase(float cosTheta, float g) {
 	float g2 = g * g;
 	float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 0.05);
-	return (1.0 - g2) / (4.0 * PI * pow(denom, 1.5));
+	return (1.0 - g2) / (4.0 * PI * denom * sqrt(denom));
 }
 
 // Single-tap lookup in 6x4 shadow atlas (3072x2048: 6 faces x 4 shadow lights)
@@ -137,15 +138,18 @@ void main() {
 		return;
 	}
 
-	const int STEPS = 12;
-	float stepLen = marchDist / float(STEPS);
+	int steps = int(clamp(u.screenAndAmbient.z, 6.0, 12.0));
+	float stepLen = marchDist / float(steps);
 	vec2 px = v_uv * u.screenAndAmbient.xy;
 	float jitter = ign(px);
 
 	vec3 accum = vec3(0.0);
 	float g = u.volParams.z;
 
-	for(int s = 0; s < STEPS; s++) {
+	for(int s = 0; s < 12; s++) {
+		if(s >= steps) {
+			break;
+		}
 		float t = (float(s) + jitter) * stepLen;
 		vec3 P = camPos + rayDir * t;
 
@@ -175,8 +179,9 @@ void main() {
 				continue;
 			}
 
-			float d = sqrt(d2);
-			vec3 L = toL / d;
+			float invD = inversesqrt(d2);
+			float d = d2 * invD;
+			vec3 L = toL * invD;
 
 			float coreFade = smoothstep(18.0, 75.0, d);
 			float att = clamp(1.0 - d / radius, 0.0, 1.0);

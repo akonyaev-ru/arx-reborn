@@ -52,6 +52,13 @@ bool Texture::create(size_t width, size_t height, Image::Format format) {
 
 bool Texture::restore() {
 	
+	if(!getFileName().empty() && !(m_flags & ApplyColorKey)) {
+		if(tryRestoreFromResource()) {
+			m_image.reset();
+			return true;
+		}
+	}
+	
 	bool restored = false;
 	
 	if(!getFileName().empty()) {

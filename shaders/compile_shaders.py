@@ -11,21 +11,23 @@ SHADERS_DIR = ROOT / "shaders"
 OUT_HEADER = ROOT / "src" / "graphics" / "sdlgpu" / "SDLGpuShaders.h"
 
 SHADERS = [
-    ("arx_tl_vert", "arx_tl.vert", "vertex"),
-    ("arx_smy_vert", "arx_smy.vert", "vertex"),
-    ("arx_smy3_vert", "arx_smy3.vert", "vertex"),
-    ("arx_legacy_frag", "arx_legacy.frag", "fragment"),
-    ("arx_fullscreen_vert", "arx_fullscreen.vert", "vertex"),
-    ("arx_gtao_frag", "arx_gtao.frag", "fragment"),
-    ("arx_ao_blur_frag", "arx_ao_blur.frag", "fragment"),
-    ("arx_bloom_prefilter_frag", "arx_bloom_prefilter.frag", "fragment"),
-    ("arx_bloom_blur_frag", "arx_bloom_blur.frag", "fragment"),
-    ("arx_tonemap_frag", "arx_tonemap.frag", "fragment"),
-    ("arx_shadow_smy_vert", "arx_shadow_smy.vert", "vertex"),
-    ("arx_shadow_tl_vert", "arx_shadow_tl.vert", "vertex"),
-    ("arx_shadow_depth_frag", "arx_shadow_depth.frag", "fragment"),
-    ("arx_volumetric_frag", "arx_volumetric.frag", "fragment"),
-    ("arx_vol_blur_frag", "arx_vol_blur.frag", "fragment"),
+    ("arx_tl_vert", "arx_tl.vert", "vertex", ()),
+    ("arx_smy_vert", "arx_smy.vert", "vertex", ()),
+    ("arx_smy3_vert", "arx_smy3.vert", "vertex", ()),
+    ("arx_legacy_frag", "arx_legacy.frag", "fragment", ("-DARX_ALPHA_CUTOUT=1",)),
+    ("arx_legacy_opaque_frag", "arx_legacy.frag", "fragment", ("-DARX_ALPHA_CUTOUT=0",)),
+    ("arx_fullscreen_vert", "arx_fullscreen.vert", "vertex", ()),
+    ("arx_gtao_frag", "arx_gtao.frag", "fragment", ()),
+    ("arx_ao_blur_frag", "arx_ao_blur.frag", "fragment", ()),
+    ("arx_bloom_prefilter_frag", "arx_bloom_prefilter.frag", "fragment", ()),
+    ("arx_bloom_blur_frag", "arx_bloom_blur.frag", "fragment", ()),
+    ("arx_tonemap_frag", "arx_tonemap.frag", "fragment", ()),
+    ("arx_shadow_smy_vert", "arx_shadow_smy.vert", "vertex", ()),
+    ("arx_shadow_tl_vert", "arx_shadow_tl.vert", "vertex", ()),
+    ("arx_shadow_depth_frag", "arx_shadow_depth.frag", "fragment", ()),
+    ("arx_shadow_opaque_frag", "arx_shadow_opaque.frag", "fragment", ()),
+    ("arx_volumetric_frag", "arx_volumetric.frag", "fragment", ()),
+    ("arx_vol_blur_frag", "arx_vol_blur.frag", "fragment", ()),
 ]
 
 
@@ -63,12 +65,12 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = pathlib.Path(tmp)
-        for name, filename, stage in SHADERS:
+        for name, filename, stage, defines in SHADERS:
             src_path = SHADERS_DIR / filename
             spv_path = tmp_path / f"{name}.spv"
             msl_path = tmp_path / f"{name}.metal"
 
-            run(["glslc", "--target-env=vulkan1.1", "-O", str(src_path), "-o", str(spv_path)])
+            run(["glslc", "--target-env=vulkan1.1", "-O", *defines, str(src_path), "-o", str(spv_path)])
             run([
                 "spirv-cross",
                 str(spv_path),

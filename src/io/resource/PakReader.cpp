@@ -379,6 +379,8 @@ public:
 	
 	explicit PlainFile(fs::path path) : m_path(std::move(path)) { }
 	
+	[[nodiscard]] const fs::path * diskPath() const override { return &m_path; }
+	
 	std::string read() const override;
 	
 	std::unique_ptr<PakFileHandle> open() const override;

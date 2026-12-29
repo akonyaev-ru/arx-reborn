@@ -11,12 +11,14 @@ layout(set = 3, binding = 0) uniform BloomBlurUniforms {
 layout(location = 0) out vec4 out_color;
 
 void main() {
-	const float weights[5] = float[5](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
-	vec3 sum = texture(u_srcTex, v_uv).rgb * weights[0];
-	for(int i = 1; i <= 4; i++) {
-		vec2 off = u.stepDir.xy * float(i);
-		sum += texture(u_srcTex, clamp(v_uv + off, vec2(0.001), vec2(0.999))).rgb * weights[i];
-		sum += texture(u_srcTex, clamp(v_uv - off, vec2(0.001), vec2(0.999))).rgb * weights[i];
-	}
+	// 5-tap hardware bilinear Gaussian blur (exact match to 9-tap discrete Pascal/Gaussian kernel)
+	vec2 stepUV = u.stepDir.xy;
+	vec3 sum = texture(u_srcTex, v_uv).rgb * 0.22702703;
+	vec2 off1 = stepUV * 1.38461538;
+	vec2 off2 = stepUV * 3.23076923;
+	sum += texture(u_srcTex, clamp(v_uv + off1, vec2(0.001), vec2(0.999))).rgb * 0.31621622;
+	sum += texture(u_srcTex, clamp(v_uv - off1, vec2(0.001), vec2(0.999))).rgb * 0.31621622;
+	sum += texture(u_srcTex, clamp(v_uv + off2, vec2(0.001), vec2(0.999))).rgb * 0.07027027;
+	sum += texture(u_srcTex, clamp(v_uv - off2, vec2(0.001), vec2(0.999))).rgb * 0.07027027;
 	out_color = vec4(sum, 1.0);
 }

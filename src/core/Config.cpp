@@ -75,10 +75,12 @@ constexpr const std::string_view
 
 constexpr const int
 	refreshRate = 0,
+	remasterQuality = 1,
+	renderScale = 72,
 	levelOfDetail = 2,
 	vsync = -1,
 	fpsLimit = -1,
-	maxAnisotropicFiltering = 9001,
+	maxAnisotropicFiltering = 8,
 	alphaCutoutAntialiasing = 2,
 	cinematicWidescreenMode = CinematicFadeEdges,
 	hudScaleFilter = UIFilterBilinear,
@@ -214,6 +216,8 @@ constexpr const std::string_view
 constexpr const std::string_view
 	renderer = "renderer",
 	remasterGraphics = "remaster_graphics",
+	remasterQuality = "remaster_quality",
+	renderScale = "render_scale",
 	resolution = "resolution",
 	refreshRate = "refresh_rate",
 	fullscreen = "full_screen",
@@ -477,6 +481,8 @@ bool Config::save() {
 	}
 	writer.writeKey(Key::refreshRate, int(video.mode.refresh));
 	writer.writeKey(Key::remasterGraphics, video.remasterGraphics);
+	writer.writeKey(Key::remasterQuality, video.remasterQuality);
+	writer.writeKey(Key::renderScale, video.renderScale);
 	writer.writeKey(Key::fullscreen, video.fullscreen);
 	writer.writeKey(Key::levelOfDetail, video.levelOfDetail);
 	writer.writeKey(Key::fogDistance, video.fogDistance);
@@ -601,6 +607,8 @@ bool Config::init(const fs::path & file) {
 	// Get video settings
 	video.renderer = reader.getKey(Section::Video, Key::renderer, Default::renderer);
 	video.remasterGraphics = reader.getKey(Section::Video, Key::remasterGraphics, Default::remasterGraphics);
+	video.remasterQuality = glm::clamp(reader.getKey(Section::Video, Key::remasterQuality, Default::remasterQuality), 0, 2);
+	video.renderScale = glm::clamp(reader.getKey(Section::Video, Key::renderScale, Default::renderScale), 50, 100);
 	std::string_view resolution = reader.getKey(Section::Video, Key::resolution, Default::resolution);
 	if(resolution == "auto") {
 		video.mode.resolution = Vec2i(0);

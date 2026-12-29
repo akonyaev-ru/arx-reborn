@@ -20,8 +20,13 @@
 #ifndef ARX_GRAPHICS_SDLGPU_SDLGPURENDERER_H
 #define ARX_GRAPHICS_SDLGPU_SDLGPURENDERER_H
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -33,10 +38,52 @@
 #include "graphics/VertexBuffer.h"
 #include "graphics/texture/Texture.h"
 #include "graphics/texture/TextureStage.h"
+#include "io/fs/FilePath.h"
 #include "math/Rectangle.h"
 #include "platform/Platform.h"
 
 class SDLGpuRenderer;
+
+struct GpuPreparedMip {
+	u32 width = 0;
+	u32 height = 0;
+	u32 byteOffset = 0;
+	u32 byteSize = 0;
+};
+
+struct GpuPreparedPlane {
+	std::vector<u8> bytes;
+	std::vector<GpuPreparedMip> mips;
+	u32 targetW = 0;
+	u32 targetH = 0;
+	bool prebakedMips = false;
+	bool valid = false;
+};
+
+struct GpuAsyncTexJob {
+	fs::path albedoPath;
+	fs::path normalPath;
+	fs::path ormPath;
+	u32 albedoW = 0;
+	u32 albedoH = 0;
+	u32 albedoMips = 1;
+	bool albedoIsDds = false;
+	bool albedoIntensity = false;
+	u32 normalW = 0;
+	u32 normalH = 0;
+	u32 normalMips = 1;
+	bool normalIsDds = false;
+	bool hasNormal = false;
+	u32 ormW = 0;
+	u32 ormH = 0;
+	u32 ormMips = 1;
+	bool ormIsDds = false;
+	bool hasOrm = false;
+	GpuPreparedPlane albedo;
+	GpuPreparedPlane normal;
+	GpuPreparedPlane orm;
+	std::atomic<bool> finished{ false };
+};
 
 class SDLGpuTexture final : public Texture, public boost::intrusive::list_base_hook<> {
 	
@@ -60,9 +107,15 @@ public:
 	SDL_GPUTexture * getHandle() const { return m_handle; }
 	SDL_GPUTexture * getNormalHandle() const { return m_normalHandle; }
 	SDL_GPUTexture * getOrmHandle() const { return m_ormHandle; }
-	bool hasNormalMap() const { return m_normalHandle != nullptr; }
-	bool hasOrmMap() const { return m_ormHandle != nullptr; }
+	bool hasNormalMap() const { return m_normalHandle != nullptr && m_gpuReady; }
+	bool hasOrmMap() const { return m_ormHandle != nullptr && m_gpuReady; }
 	bool isHardwareSrgb() const { return m_isHardwareSrgb; }
+	bool isBc5Normal() const { return m_isBc5Normal; }
+	bool isGpuReady() const { return m_gpuReady; }
+	void markGpuReady() { m_gpuReady = true; }
+	bool hasPrebakedMips() const { return m_prebakedMips; }
+	bool hasNormalPrebakedMips() const { return m_normalPrebakedMips; }
+	bool hasOrmPrebakedMips() const { return m_ormPrebakedMips; }
 	SurfaceKind getSurfaceKind() const { return m_surfaceKind; }
 	u32 getMipLevels() const { return m_mipLevels; }
 	u32 getNormalMipLevels() const { return m_normalMipLevels; }
@@ -71,17 +124,30 @@ public:
 	Vec2i getOrmSize() const { return m_ormSize; }
 	bool isPendingUpload() const { return m_pendingUpload; }
 	void clearPendingUpload() { m_pendingUpload = false; }
+	const std::shared_ptr<GpuAsyncTexJob> & getAsyncJob() const { return m_asyncJob; }
+	bool adoptFinishedAsyncJob();
 	const std::vector<u8> & getStagingRgba() const { return m_stagingRgba; }
 	const std::vector<u8> & getNormalStagingRgba() const { return m_normalStagingRgba; }
 	const std::vector<u8> & getOrmStagingRgba() const { return m_ormStagingRgba; }
+	const std::vector<GpuPreparedMip> & getStagingMips() const { return m_stagingMips; }
+	const std::vector<GpuPreparedMip> & getNormalStagingMips() const { return m_normalStagingMips; }
+	const std::vector<GpuPreparedMip> & getOrmStagingMips() const { return m_ormStagingMips; }
 	void releaseStagingRgba() {
+		m_asyncJob.reset();
 		m_stagingRgba.clear();
 		m_stagingRgba.shrink_to_fit();
 		m_normalStagingRgba.clear();
 		m_normalStagingRgba.shrink_to_fit();
 		m_ormStagingRgba.clear();
 		m_ormStagingRgba.shrink_to_fit();
+		m_stagingMips.clear();
+		m_normalStagingMips.clear();
+		m_ormStagingMips.clear();
 	}
+	
+protected:
+	
+	bool tryRestoreFromResource() override;
 	
 private:
 	
@@ -99,10 +165,19 @@ private:
 	Vec2i m_normalSize;
 	Vec2i m_ormSize;
 	bool m_isHardwareSrgb;
+	bool m_isBc5Normal;
+	bool m_prebakedMips;
+	bool m_normalPrebakedMips;
+	bool m_ormPrebakedMips;
+	bool m_gpuReady;
 	bool m_pendingUpload;
+	std::shared_ptr<GpuAsyncTexJob> m_asyncJob;
 	std::vector<u8> m_stagingRgba;
 	std::vector<u8> m_normalStagingRgba;
 	std::vector<u8> m_ormStagingRgba;
+	std::vector<GpuPreparedMip> m_stagingMips;
+	std::vector<GpuPreparedMip> m_normalStagingMips;
+	std::vector<GpuPreparedMip> m_ormStagingMips;
 	
 };
 
@@ -200,8 +275,10 @@ public:
 	[[nodiscard]] size_t getMaxTextureSize() const override { return 16384; }
 	void setRemasterGraphics(bool enabled) override;
 	[[nodiscard]] bool isRemasterGraphicsEnabled() const override { return m_requestedPostProcess; }
+	void setRemasterQuality(int quality, int renderScalePercent) override;
 	[[nodiscard]] bool isHardwareVSyncBlocking() const override { return m_presentMode == SDL_GPU_PRESENTMODE_VSYNC; }
 	[[nodiscard]] bool supportsSrgbAlbedo() const { return m_srgbAlbedoSupported; }
+	[[nodiscard]] bool supportsBcn() const { return m_bcnSupported; }
 	
 	void present();
 	bool setVSync(int vsync);
@@ -212,6 +289,7 @@ public:
 	                size_t vertexStride, size_t nvertices,
 	                const unsigned short * indices, size_t nindices);
 	void queueTextureUpload(SDLGpuTexture * texture);
+	void enqueueAsyncTextureJob(std::shared_ptr<GpuAsyncTexJob> job);
 	void onTextureDestroyed(SDLGpuTexture * texture);
 	SDL_GPUDevice * getDevice() const { return m_device; }
 	
@@ -234,6 +312,7 @@ private:
 	struct alignas(16) GpuLight {
 		glm::vec4 posRadius;
 		glm::vec4 colorInt;
+		glm::vec4 colorSrgb;
 		glm::vec4 meta;
 	};
 	
@@ -303,7 +382,8 @@ private:
 		FsUniforms fsUniforms;
 		SDLGpuTexture * textures[3];
 		u32 samplerKeys[3];
-		u32 pbrSamplerKey;
+		u32 normalSamplerKey;
+		u32 ormSamplerKey;
 		bool hasWorldBounds;
 		glm::vec3 aabbMin;
 		glm::vec3 aabbMax;
@@ -319,7 +399,18 @@ private:
 		u32 index; // index into m_clears or m_draws
 	};
 	
+	struct ShadowSlotCache {
+		glm::vec3 lightPos{ 0.f };
+		float zFar = 0.f;
+		u64 dynCasterHash = 0;
+		bool valid = false;
+	};
+	
 	void shutdown();
+	void startAsyncLoaderThreads();
+	void stopAsyncLoaderThreads();
+	void asyncLoaderLoop();
+	void waitForAllAsyncTextureJobs();
 	void createShaders();
 	void createPostProcessPipelines();
 	void prewarmPipelines();
@@ -329,8 +420,17 @@ private:
 	void ensureGpuBuffers(u32 vertexBytes, u32 indexBytes);
 	void gatherSceneLights();
 	void renderShadowAtlas(SDL_GPUCommandBuffer * cmdBuf);
-	void runPostProcess(SDL_GPUCommandBuffer * cmdBuf, u32 width, u32 height);
-	void flushFrameToOffscreen(SDL_GPUCommandBuffer * cmdBuf, u32 width, u32 height);
+	void runPostProcessPreComposite(SDL_GPUCommandBuffer * cmdBuf,
+	                                SDL_GPUTexture * & outAoTex,
+	                                SDL_GPUTexture * & outBloomNear,
+	                                SDL_GPUTexture * & outBloomWide,
+	                                SDL_GPUTexture * & outVolTex,
+	                                float & outBloomStr, float & outVolStr);
+	void drawTonemapInPass(SDL_GPUCommandBuffer * cmdBuf, SDL_GPURenderPass * pass, u32 width, u32 height,
+	                       SDL_GPUTexture * aoTex, SDL_GPUTexture * bloomNear,
+	                       SDL_GPUTexture * bloomWide, SDL_GPUTexture * volTex,
+	                       float bloomStr, float volStr);
+	void flushFrameToTarget(SDL_GPUCommandBuffer * cmdBuf, SDL_GPUTexture * outputColorTex, u32 width, u32 height);
 	void flushPendingTextureUploads(SDL_GPUCommandBuffer * cmdBuf);
 	void resetFrameState();
 	
@@ -338,10 +438,10 @@ private:
 	                                              FillMode fillMode, RenderState state, bool inHdr);
 	SDL_GPUSampler * getOrCreateSampler(u32 key, TextureStage::WrapMode wrap,
 	                                    TextureStage::FilterMode minF, TextureStage::FilterMode magF,
-	                                    bool hasMipmaps, float lodBias);
+	                                    bool hasMipmaps, float lodBias, float maxAnisoCap);
 	u32 makeSamplerKey(TextureStage::WrapMode wrap, TextureStage::FilterMode minF,
-	                   TextureStage::FilterMode magF, bool hasMipmaps, float lodBias) const;
-	float clampStageLodBias(float rawBias) const;
+	                   TextureStage::FilterMode magF, bool hasMipmaps, float lodBias, float maxAnisoCap) const;
+	float clampStageLodBias(float rawBias, float effAniso) const;
 	
 	SDL_Window * m_window;
 	SDL_GPUDevice * m_device;
@@ -350,16 +450,22 @@ private:
 	SDL_GPUTextureFormat m_colorFormat;
 	SDL_GPUTextureFormat m_hdrFormat;
 	SDL_GPUTextureFormat m_depthFormat;
+	SDL_GPUTextureFormat m_shadowDepthFormat;
+	SDL_GPUTextureFormat m_uiDepthFormat;
 	bool m_depthSampleable;
 	bool m_srgbAlbedoSupported;
+	bool m_bcnSupported;
 	bool m_hdrSupported;
 	bool m_requestedPostProcess;
 	bool m_postProcessEnabled;
+	int m_remasterQuality;
+	int m_renderScalePercent;
 	
 	SDL_GPUShader * m_vsTL;
 	SDL_GPUShader * m_vsSMY;
 	SDL_GPUShader * m_vsSMY3;
 	SDL_GPUShader * m_fsLegacy;
+	SDL_GPUShader * m_fsLegacyOpaque;
 	SDL_GPUShader * m_vsFullscreen;
 	SDL_GPUShader * m_fsGtao;
 	SDL_GPUShader * m_fsAoBlur;
@@ -369,6 +475,7 @@ private:
 	SDL_GPUShader * m_vsShadowSMY;
 	SDL_GPUShader * m_vsShadowTL;
 	SDL_GPUShader * m_fsShadowDepth;
+	SDL_GPUShader * m_fsShadowOpaque;
 	SDL_GPUShader * m_fsVolumetric;
 	SDL_GPUShader * m_fsVolBlur;
 	
@@ -377,42 +484,62 @@ private:
 	SDL_GPUGraphicsPipeline * m_pipeBloomPrefilter;
 	SDL_GPUGraphicsPipeline * m_pipeBloomBlur;
 	SDL_GPUGraphicsPipeline * m_pipeTonemap;
-	SDL_GPUGraphicsPipeline * m_pipeShadowSMY;
-	SDL_GPUGraphicsPipeline * m_pipeShadowSMY3;
-	SDL_GPUGraphicsPipeline * m_pipeShadowTL;
+	SDL_GPUGraphicsPipeline * m_pipeUiDepthClear;
+	SDL_GPUGraphicsPipeline * m_pipeShadowClear;
+	SDL_GPUGraphicsPipeline * m_pipeShadowCutoutSMY;
+	SDL_GPUGraphicsPipeline * m_pipeShadowCutoutSMY3;
+	SDL_GPUGraphicsPipeline * m_pipeShadowCutoutTL;
+	SDL_GPUGraphicsPipeline * m_pipeShadowOpaqueSMY[2];
+	SDL_GPUGraphicsPipeline * m_pipeShadowOpaqueSMY3[2];
+	SDL_GPUGraphicsPipeline * m_pipeShadowOpaqueTL[2];
 	SDL_GPUGraphicsPipeline * m_pipeVolumetric;
 	SDL_GPUGraphicsPipeline * m_pipeVolBlur;
 	
 	SDL_GPUSampler * m_postLinearSampler;
 	SDL_GPUSampler * m_postNearestSampler;
+	SDL_GPUSampler * m_shadowCompareSampler;
 	
 	SDL_GPUTexture * m_hdrTarget;
-	SDL_GPUTexture * m_colorTarget;
 	SDL_GPUTexture * m_depthTarget;
+	SDL_GPUTexture * m_uiDepthTarget;
 	SDL_GPUTexture * m_shadowAtlas;
 	SDL_GPUTexture * m_aoTarget;
 	SDL_GPUTexture * m_aoBlurTemp;
 	SDL_GPUTexture * m_volTarget;
 	SDL_GPUTexture * m_volBlurTemp;
-	SDL_GPUTexture * m_volUpscaled;
 	SDL_GPUTexture * m_bloomNearA;
 	SDL_GPUTexture * m_bloomNearB;
 	SDL_GPUTexture * m_bloomWideA;
 	SDL_GPUTexture * m_bloomWideB;
 	u32 m_targetWidth;
 	u32 m_targetHeight;
+	u32 m_sceneWidth;
+	u32 m_sceneHeight;
 	u32 m_halfWidth;
 	u32 m_halfHeight;
 	u32 m_quarterWidth;
 	u32 m_quarterHeight;
 	
 	SDL_GPUTexture * m_dummyWhiteTex;
+	SDL_GPUTexture * m_dummyMidGrayTex;
 	SDL_GPUTexture * m_dummyFlatNormalTex;
 	SDL_GPUTexture * m_dummyDefaultOrmTex;
+	SDL_GPUTexture * m_dummyShadowDepthTex;
 	
 	LightUniforms m_lightUniforms;
 	Vec3f m_prevShadowPositions[4];
 	int m_prevShadowCount;
+	ShadowSlotCache m_shadowSlotCache[4];
+	bool m_shadowAtlasValid;
+	u32 m_frameCounter;
+	
+	std::vector<std::thread> m_loaderThreads;
+	std::mutex m_asyncMutex;
+	std::condition_variable m_asyncCv;
+	std::condition_variable m_asyncDoneCv;
+	std::deque<std::shared_ptr<GpuAsyncTexJob>> m_asyncQueue;
+	size_t m_asyncInFlight;
+	bool m_asyncStop;
 	
 	SDL_GPUBuffer * m_vertexGpuBuf;
 	SDL_GPUTransferBuffer * m_vertexTransferBuf;

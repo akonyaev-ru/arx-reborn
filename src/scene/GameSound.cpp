@@ -184,6 +184,8 @@ static std::string g_currentZoneAmbianceName;
 static std::string g_activeEnvironmentPreset;
 static PlatformInstant g_nextAcousticProbeTime = 0;
 static PlatformInstant g_lastEnvironmentSwitchTime = 0;
+static Vec3f g_lastAcousticProbePos(std::numeric_limits<float>::max());
+static std::string g_lastAcousticProbeZone;
 static void ARX_SOUND_CreateEnvironments();
 static void ARX_SOUND_CreateStaticSamples();
 static void ARX_SOUND_ReleaseStaticSamples();
@@ -388,7 +390,7 @@ static void updateDynamicAcousticEnvironment(const Vec3f & listenerPos, bool for
 	if(!forceImmediate && now < g_nextAcousticProbeTime) {
 		return;
 	}
-	g_nextAcousticProbeTime = now + 350ms;
+	g_nextAcousticProbeTime = now + 750ms;
 	
 	// Underwater submersion switches immediately with zero hysteresis
 	if(g_tiles && EEIsUnderWater(listenerPos) != nullptr) {
@@ -399,6 +401,15 @@ static void updateDynamicAcousticEnvironment(const Vec3f & listenerPos, bool for
 		}
 		return;
 	}
+	
+	const bool wasUnderwater = (g_activeEnvironmentPreset == "underwater.aef");
+	if(!forceImmediate && !wasUnderwater && !g_activeEnvironmentPreset.empty()
+	   && g_lastAcousticProbeZone == g_currentZoneAmbianceName
+	   && arx::distance2(listenerPos, g_lastAcousticProbePos) < (55.f * 55.f)) {
+		return;
+	}
+	g_lastAcousticProbePos = listenerPos;
+	g_lastAcousticProbeZone = g_currentZoneAmbianceName;
 	
 	float avgHorizDist = 340.f;
 	float minSpanXZ = 340.f;

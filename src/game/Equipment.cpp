@@ -668,7 +668,7 @@ bool ARX_EQUIPMENT_Strike_Check(Entity * io_source, Entity * io_weapon, float ra
 					VertexId hitpoint;
 					Vec3f exactHitPos(0.f);
 					float curdist2 = std::numeric_limits<float>::max();
-					const bool useExactTri = isRemasterPhysicsEnabled();
+					const bool useExactTri = isRemasterPhysicsEnabled() && !(flags & 1);
 					for(const EERIE_FACE & face : target->obj->facelist) {
 						if(face.facetype & POLY_HIDE) {
 							continue;

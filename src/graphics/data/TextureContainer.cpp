@@ -50,6 +50,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include <stddef.h>
 #include <cstdlib>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 #include "graphics/Renderer.h"
@@ -122,7 +123,8 @@ TextureContainer::~TextureContainer() {
 bool TextureContainer::LoadFile(const res::path & strPathname) {
 	
 	res::path tempPath = strPathname;
-	bool foundPath = g_resources->getFile(tempPath.append(".png")) != nullptr;
+	bool foundPath = g_resources->getFile(tempPath.append(".dds")) != nullptr;
+	foundPath = foundPath || g_resources->getFile(tempPath.set_ext("png")) != nullptr;
 	foundPath = foundPath || g_resources->getFile(tempPath.set_ext("jpg"));
 	foundPath = foundPath || g_resources->getFile(tempPath.set_ext("jpeg"));
 	foundPath = foundPath || g_resources->getFile(tempPath.set_ext("bmp"));
@@ -159,18 +161,26 @@ bool TextureContainer::LoadFile(const res::path & strPathname) {
 	}
 	
 	m_size = m_pTexture->getSize();
-	if(tempPath.ext() == ".png") {
-		// Preserve original logical 2D layout size when a 4x remastered .png overrides a base .jpg/.bmp/.tga
-		res::path basePath = strPathname;
-		const char * const origExts[] = { ".jpg", ".jpeg", ".bmp", ".tga" };
-		for(const char * ext : origExts) {
-			basePath.set_ext(ext);
-			if(g_resources->getFile(basePath)) {
-				size_t origW = 0, origH = 0;
-				if(Image::loadDimensions(basePath, origW, origH) && origW > 0 && origH > 0) {
-					m_size = Vec2i(s32(origW), s32(origH));
+	if(tempPath.ext() == ".png" || tempPath.ext() == ".dds") {
+		// Preserve original logical 2D layout size when a 4x remastered .dds/.png overrides a base .jpg/.bmp/.tga
+		static std::unordered_map<std::string, Vec2i> s_logicalSizeCache;
+		const std::string cacheKey = strPathname.string();
+		auto cachedIt = s_logicalSizeCache.find(cacheKey);
+		if(cachedIt != s_logicalSizeCache.end()) {
+			m_size = cachedIt->second;
+		} else {
+			res::path basePath = strPathname;
+			const char * const origExts[] = { ".jpg", ".jpeg", ".bmp", ".tga" };
+			for(const char * ext : origExts) {
+				basePath.set_ext(ext);
+				if(g_resources->getFile(basePath)) {
+					size_t origW = 0, origH = 0;
+					if(Image::loadDimensions(basePath, origW, origH) && origW > 0 && origH > 0) {
+						m_size = Vec2i(s32(origW), s32(origH));
+						s_logicalSizeCache.emplace(cacheKey, m_size);
+					}
+					break;
 				}
-				break;
 			}
 		}
 	}
@@ -224,9 +234,9 @@ bool TextureContainer::CreateHalo() {
 	// Prefer decoding the lightweight base .pak asset (.tga/.bmp/.jpg) over inflating a multi-megabyte 4x PNG
 	// on the main thread when hovering over 3D world items or UI icons for the first time.
 	res::path sourcePath = m_pTexture->getFileName();
-	if(sourcePath.ext() == ".png") {
+	if(sourcePath.ext() == ".png" || sourcePath.ext() == ".dds") {
 		res::path basePath = m_texName;
-		const char * const origExts[] = { ".tga", ".bmp", ".jpg", ".jpeg" };
+		const char * const origExts[] = { ".tga", ".bmp", ".jpg", ".jpeg", ".png" };
 		for(const char * ext : origExts) {
 			basePath.set_ext(ext);
 			if(g_resources->getFile(basePath)) {

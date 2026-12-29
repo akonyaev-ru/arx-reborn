@@ -8,23 +8,28 @@ layout(location = 4) in float v_fogDepth;
 layout(location = 5) in vec4 v_worldPos;
 layout(location = 6) in vec3 v_normal;
 
+#ifndef ARX_ALPHA_CUTOUT
+#define ARX_ALPHA_CUTOUT 1
+#endif
+
 layout(set = 2, binding = 0) uniform sampler2D u_tex0;
 layout(set = 2, binding = 1) uniform sampler2D u_tex1;
 layout(set = 2, binding = 2) uniform sampler2D u_tex2;
 layout(set = 2, binding = 3) uniform sampler2D u_normalMap;
 layout(set = 2, binding = 4) uniform sampler2D u_ormMap;
-layout(set = 2, binding = 5) uniform sampler2D u_shadowAtlas;
+layout(set = 2, binding = 5) uniform sampler2DShadow u_shadowAtlas;
 
 layout(set = 3, binding = 0) uniform FsUniforms {
 	vec4 fogColor;       // rgb = fog color, a = fog enabled (0 or 1)
 	vec4 fogParams;      // x = fogStart, y = fogEnd, z = alphaThreshold (<0 disabled), w = gamma
-	uvec4 stageColorOps; // x, y, z = TextureOp for stages 0..2; w = bitmask (0..2 intensity, 3 normalMap, 4 ormMap, 5..7 surfaceKind, 8..10 hwSrgb)
+	uvec4 stageColorOps; // x, y, z = TextureOp for stages 0..2; w = bitmask (0..2 intensity, 3 normalMap, 4 ormMap, 5..7 surfaceKind, 8..10 hwSrgb, 11 bc5Normal)
 	uvec4 stageAlphaOps; // x, y, z = TextureOp for stages 0..2; w = hdrMode (0=2D, 1=3D opaque/alpha, 2=3D additive)
 } u;
 
 struct GpuLight {
 	vec4 posRadius; // xyz = world pos, w = falloff end radius
 	vec4 colorInt;  // rgb = linear light color, w = intensity
+	vec4 colorSrgb; // rgb = precomputed sRGB light color, w = unused
 	vec4 meta;      // x = fallstart, y = isDynamic (1=dyn, 0=static), z = isVolumetric, w = shadowSlot (-1 or 0..3)
 };
 
@@ -120,11 +125,9 @@ mat3 cotangentFrame(vec3 N, vec3 p, vec2 uv) {
 	return mat3(T, B, N);
 }
 
-// Cook-Torrance GGX specular BRDF
-vec3 evalGGXSpecular(vec3 N, vec3 V, vec3 L, vec3 F0, float roughness) {
+// Cook-Torrance GGX specular BRDF (pow-free Schlick approximation)
+vec3 evalGGXSpecular(vec3 N, vec3 V, vec3 L, vec3 F0, float roughness, float NdotV, float NdotL) {
 	vec3 H = normalize(V + L);
-	float NdotV = max(dot(N, V), 1e-4);
-	float NdotL = max(dot(N, L), 0.0);
 	float NdotH = max(dot(N, H), 0.0);
 	float VdotH = max(dot(V, H), 0.0);
 
@@ -139,11 +142,13 @@ vec3 evalGGXSpecular(vec3 N, vec3 V, vec3 L, vec3 F0, float roughness) {
 	float gl = NdotL / (NdotL * (1.0 - k) + k);
 	float G = gv * gl;
 
-	vec3 F = F0 + (1.0 - F0) * pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0);
+	float omv = clamp(1.0 - VdotH, 0.0, 1.0);
+	float omv2 = omv * omv;
+	vec3 F = F0 + (1.0 - F0) * (omv2 * omv2 * omv);
 	return (D * G * F) / (4.0 * NdotV * NdotL + 1e-4);
 }
 
-// 9-tap rotated Poisson PCF lookup in 6x4 shadow atlas (3072x2048: 6 faces horizontally x 4 lights vertically)
+// Quad-coherent 4-tap hardware bilinear PCF lookup (16 effective depth comparisons, 100% 2x2 cache locality)
 float sampleShadowAtlasPCF(int slot, vec3 worldPos, vec3 Ng) {
 	if(slot < 0 || slot >= 4 || uLights.shadowFarEn[slot].y < 0.5) {
 		return 1.0;
@@ -153,11 +158,11 @@ float sampleShadowAtlasPCF(int slot, vec3 worldPos, vec3 Ng) {
 	float zFar = uLights.shadowFarEn[slot].x;
 
 	vec3 toLightRaw = lightPos - worldPos;
-	float distRaw = length(toLightRaw);
-	if(distRaw <= zNear * 1.05 || distRaw >= zFar) {
+	float dist2Raw = dot(toLightRaw, toLightRaw);
+	if(dist2Raw <= (zNear * 1.05) * (zNear * 1.05) || dist2Raw >= zFar * zFar) {
 		return 1.0;
 	}
-	vec3 Ldir = toLightRaw / distRaw;
+	vec3 Ldir = toLightRaw * inversesqrt(dist2Raw);
 	float slope = 1.0 - clamp(dot(Ng, Ldir), 0.0, 1.0);
 	vec3 biasedPos = worldPos + Ng * (2.2 + 6.5 * slope) + Ldir * 1.8;
 
@@ -198,34 +203,23 @@ float sampleShadowAtlasPCF(int slot, vec3 worldPos, vec3 Ng) {
 	}
 
 	float expectedDepth = (zFar / max(zFar - zNear, 1.0)) * (1.0 - zNear / major);
-	float depthBias = 0.0007 + 0.0020 * slope;
+	float refDepth = clamp(expectedDepth - (0.0008 + 0.0022 * slope), 0.0, 1.0);
 
-	const vec2 poisson[9] = vec2[9](
-		vec2( 0.000,  0.000),
-		vec2(-0.613,  0.627),
-		vec2( 0.753,  0.131),
-		vec2(-0.146, -0.857),
-		vec2( 0.340, -0.587),
-		vec2(-0.841, -0.251),
-		vec2( 0.185,  0.892),
-		vec2(-0.320,  0.220),
-		vec2( 0.540,  0.610)
+	float r = uLights.envTime.w / 512.0;
+	const vec2 offsets[4] = vec2[4](
+		vec2(-0.55, -0.35),
+		vec2( 0.35, -0.55),
+		vec2(-0.35,  0.55),
+		vec2( 0.55,  0.35)
 	);
 
-	float angle = ign(gl_FragCoord.xy) * 6.2831853;
-	float ca = cos(angle);
-	float sa = sin(angle);
-	mat2 rot = mat2(ca, -sa, sa, ca);
-
-	float pcfRadius = uLights.envTime.w / 512.0;
 	float vis = 0.0;
-	for(int k = 0; k < 9; k++) {
-		vec2 sampleLocal = clamp(localUV + (rot * poisson[k]) * pcfRadius, vec2(0.003), vec2(0.997));
-		vec2 atlasUV = vec2((faceIdx + sampleLocal.x) / 6.0, (float(slot) + sampleLocal.y) / 4.0);
-		float d = texture(u_shadowAtlas, atlasUV).r;
-		vis += (expectedDepth - depthBias <= d) ? 1.0 : 0.0;
+	for(int k = 0; k < 4; k++) {
+		vec2 sampleLocal = clamp(localUV + offsets[k] * r, vec2(0.003), vec2(0.997));
+		vec2 atlasUV = vec2((faceIdx + sampleLocal.x) * (1.0 / 6.0), (float(slot) + sampleLocal.y) * 0.25);
+		vis += texture(u_shadowAtlas, vec3(atlasUV, refDepth));
 	}
-	return vis / 9.0;
+	return vis * 0.25;
 }
 
 // Animated 4-octave isotropic world-space water ripple normal perturbation
@@ -314,9 +308,11 @@ void main() {
 				}
 			}
 		}
+#if ARX_ALPHA_CUTOUT
 		if(u.fogParams.z >= 0.0 && res.a <= u.fogParams.z) {
 			discard;
 		}
+#endif
 		if(u.fogColor.a > 0.5) {
 			float denom = max(u.fogParams.y - u.fogParams.x, 1e-4);
 			float factor = clamp((u.fogParams.y - v_fogDepth) / denom, 0.0, 1.0);
@@ -374,9 +370,11 @@ void main() {
 				}
 			}
 		}
+#if ARX_ALPHA_CUTOUT
 		if(u.fogParams.z >= 0.0 && outAlpha <= u.fogParams.z) {
 			discard;
 		}
+#endif
 		if(hdrMode == 2u) {
 			float lum = dot(combLin, vec3(0.2126, 0.7152, 0.0722));
 			// Keep multi-stage enviro sheen restrained, boost true fire/magic particles into Bloom
@@ -399,9 +397,11 @@ void main() {
 	if(u.stageAlphaOps.x != 0u) {
 		outAlpha = applyAlphaOp(u.stageAlphaOps.x, outAlpha, t0.a);
 	}
+#if ARX_ALPHA_CUTOUT
 	if(u.fogParams.z >= 0.0 && outAlpha <= u.fogParams.z) {
 		discard;
 	}
+#endif
 
 	// Additive 3D fire / sparks / magic spells
 	if(hdrMode == 2u) {
@@ -453,6 +453,7 @@ void main() {
 
 	bool hasNormalMap = (flagsMask & 8u) != 0u;
 	bool hasOrmMap = (flagsMask & 16u) != 0u;
+	bool isBc5Normal = (flagsMask & 2048u) != 0u;
 	float albedoLum = dot(albedoLin, vec3(0.2126, 0.7152, 0.0722));
 	float t = uLights.envTime.x;
 
@@ -460,9 +461,10 @@ void main() {
 	if(surfaceKind == 1u) {
 		N = evalWaterWaveNormal(W, N0, t);
 	} else if(hasNormalMap) {
-		vec3 nTan = texture(u_normalMap, v_uv0).xyz * 2.0 - 1.0;
-		nTan.xy *= uLights.pbrParams.z;
-		nTan = normalize(nTan);
+		vec3 nSample = texture(u_normalMap, v_uv0).xyz;
+		vec2 nxy = nSample.xy * 2.0 - 1.0;
+		float nz = isBc5Normal ? sqrt(max(1.0 - dot(nxy, nxy), 0.0)) : (nSample.z * 2.0 - 1.0);
+		vec3 nTan = normalize(vec3(nxy * uLights.pbrParams.z, nz));
 		mat3 TBN = cotangentFrame(N0, W, v_uv0);
 		N = normalize(TBN * nTan);
 	}
@@ -497,6 +499,8 @@ void main() {
 
 	int lightCount = int(uLights.cameraPosAndCount.w + 0.5);
 	float shadowStr = uLights.pbrParams.w;
+	float NdotV = max(dot(N, V), 1e-4);
+	bool wantSpec = (surfaceKind != 2u) && (uLights.pbrParams.y > 0.01);
 	vec3 specAccum = vec3(0.0);
 
 	for(int i = 0; i < 32; i++) {
@@ -509,8 +513,9 @@ void main() {
 		if(dist2 >= radius * radius || dist2 < 1e-4) {
 			continue;
 		}
-		float dist = sqrt(dist2);
-		vec3 L = toLight / dist;
+		float invDist = inversesqrt(dist2);
+		float dist = dist2 * invDist;
+		vec3 L = toLight * invDist;
 
 		float N0dotL = dot(N0, L);
 		float rawNdotL = dot(N, L);
@@ -522,22 +527,28 @@ void main() {
 			continue;
 		}
 
-		float fallstart = uLights.lights[i].meta.x;
 		bool isDyn = (uLights.lights[i].meta.y > 0.5);
-		int shadowSlot = (uLights.lights[i].meta.w >= -0.2) ? int(uLights.lights[i].meta.w + 0.5) : -1;
+		// Static .llf lights without normal map or active specular contribute 0 (already baked in v_color.rgb)
+		if(!isEntity && !isDyn && !hasNormalMap && (!wantSpec || NdotL <= 0.0)) {
+			continue;
+		}
 
-		// Exact Arx Fatalis distance falloff with smooth outer boundary fade
+		float fallstart = uLights.lights[i].meta.x;
 		float rawAtt = (dist <= fallstart) ? 1.0 : clamp((radius - dist) / max(radius - fallstart, 1.0), 0.0, 1.0);
 		float att = rawAtt * smoothstep(0.0, 0.06, rawAtt);
+		if(att <= 0.002) {
+			continue;
+		}
 
+		int shadowSlot = (uLights.lights[i].meta.w >= -0.2) ? int(uLights.lights[i].meta.w + 0.5) : -1;
 		float vis = 1.0;
-		if(shadowSlot >= 0 && shadowStr > 0.01) {
+		if(shadowSlot >= 0 && shadowStr > 0.01 && (NdotL > 0.0 || hasNormalMap)) {
 			float rawVis = sampleShadowAtlasPCF(shadowSlot, W, Ng);
 			vis = mix(1.0, rawVis, shadowStr);
 		}
 
 		vec3 lightColLin = uLights.lights[i].colorInt.rgb;
-		vec3 lightColSrgb = linearToSrgb(lightColLin);
+		vec3 lightColSrgb = uLights.lights[i].colorSrgb.rgb;
 		float intensity = uLights.lights[i].colorInt.w;
 
 		if(isEntity) {
@@ -560,9 +571,9 @@ void main() {
 		}
 
 		// Cook-Torrance GGX specular reflection in true Linear HDR (never applied to self-emissive lava)
-		if(surfaceKind != 2u && NdotL > 0.0 && vis > 0.01) {
+		if(wantSpec && NdotL > 0.0 && vis > 0.01) {
 			float linAtt = rawAtt * rawAtt;
-			vec3 spec = min(evalGGXSpecular(N, V, L, F0, roughness), vec3(0.85));
+			vec3 spec = min(evalGGXSpecular(N, V, L, F0, roughness, NdotV, NdotL), vec3(0.85));
 			specAccum += spec * lightColLin * (intensity * linAtt * NdotL * vis);
 		}
 	}
@@ -593,8 +604,7 @@ void main() {
 	} else if(surfaceKind == 2u && uLights.envTime.z > 0.5) {
 		// Additive emissive HDR magma glow proportional to the original lava texture's hot fissures (zero texture overwrite!)
 		float flow = evalLavaFlow(W, t);
-		vec3 albedoSrgbApprox = linearToSrgb(albedoLin);
-		float heat = clamp(albedoLum * 1.4 + (albedoSrgbApprox.r - albedoSrgbApprox.b) * 0.55, 0.0, 1.0);
+		float heat = clamp(albedoLum * 1.4 + (albedoSrgb.r - albedoSrgb.b) * 0.55, 0.0, 1.0);
 		float moltenMask = smoothstep(0.22, 0.78, heat * (0.82 + 0.32 * flow));
 		vec3 emissiveMagma = albedoLin * mix(1.4, 3.4, moltenMask) * vec3(1.25, 0.72, 0.25);
 		lin = mix(lin * 0.75, lin + emissiveMagma, moltenMask);

@@ -27,6 +27,7 @@
 
 #include "util/Range.h"
 
+namespace fs { class path; }
 namespace res { class path; }
 
 class PakFileHandle;
@@ -47,6 +48,8 @@ public:
 	PakFile & operator=(const PakFile &) = delete;
 	
 	PakFile * alternative() const { return m_alternative.get(); }
+	
+	[[nodiscard]] virtual const fs::path * diskPath() const { return nullptr; }
 	
 	[[nodiscard]] virtual std::string read() const = 0;
 	

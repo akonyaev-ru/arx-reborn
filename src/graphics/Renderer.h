@@ -388,6 +388,7 @@ public:
 	[[nodiscard]] virtual size_t getMaxTextureSize() const { return 2048; }
 	virtual void setRemasterGraphics(bool /* enabled */) { }
 	[[nodiscard]] virtual bool isRemasterGraphicsEnabled() const { return false; }
+	virtual void setRemasterQuality(int /* quality */, int /* renderScalePercent */) { }
 	[[nodiscard]] virtual bool isHardwareVSyncBlocking() const { return false; }
 	
 	void setRenderState(RenderState state) noexcept { m_state = state; }

@@ -15,25 +15,25 @@ void main() {
 	float centerDepth = texture(u_depthTex, v_uv).r;
 	vec3 centerVal = texture(u_volTex, v_uv).rgb;
 
-	const float weights[5] = float[5](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+	const float weights[3] = float[3](0.38774, 0.24477, 0.06136);
 	vec3 sum = centerVal * weights[0];
 	float wSum = weights[0];
 
 	vec2 stepUV = u.dirAndSharpness.xy;
 	float sharp = u.dirAndSharpness.z;
 
-	for(int i = 1; i < 5; i++) {
-		vec2 off = stepUV * float(i) * 1.35;
+	for(int i = 1; i <= 2; i++) {
+		vec2 off = stepUV * (float(i) * 1.6);
 
 		vec2 uvP = clamp(v_uv + off, vec2(0.0), vec2(1.0));
 		float dP = texture(u_depthTex, uvP).r;
-		float wP = weights[i] * exp(-abs(dP - centerDepth) * sharp);
+		float wP = weights[i] / (1.0 + abs(dP - centerDepth) * sharp * 2.2);
 		sum += texture(u_volTex, uvP).rgb * wP;
 		wSum += wP;
 
 		vec2 uvN = clamp(v_uv - off, vec2(0.0), vec2(1.0));
 		float dN = texture(u_depthTex, uvN).r;
-		float wN = weights[i] * exp(-abs(dN - centerDepth) * sharp);
+		float wN = weights[i] / (1.0 + abs(dN - centerDepth) * sharp * 2.2);
 		sum += texture(u_volTex, uvN).rgb * wN;
 		wSum += wN;
 	}

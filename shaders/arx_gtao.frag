@@ -14,9 +14,10 @@ layout(location = 0) out vec4 out_ao;
 
 vec3 reconstructViewPos(vec2 uv, float depth) {
 	vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-	vec4 clipPos = vec4(ndc, depth, 1.0);
-	vec4 viewPos = u.invProj * clipPos;
-	return viewPos.xyz / max(viewPos.w, 1e-5);
+	float invW = 1.0 / max(u.invProj[2].w * depth + u.invProj[3].w, 1e-5);
+	float vz = (u.invProj[2].z * depth + u.invProj[3].z) * invW;
+	vec2 vxy = (vec2(u.invProj[0].x, u.invProj[1].y) * ndc + u.invProj[3].xy) * invW;
+	return vec3(vxy, vz);
 }
 
 // Interleaved Gradient Noise (Jimenez 2014)
@@ -67,8 +68,8 @@ void main() {
 	float noiseAngle = ign(pixelCoord) * 6.2831853;
 	float noiseStep = fract(ign(pixelCoord + vec2(17.0, 31.0)));
 
-	const int NUM_DIRS = 6;
-	const int NUM_STEPS = 3;
+	const int NUM_DIRS = 4;
+	const int NUM_STEPS = 2;
 	float bias = u.projParams.z;
 	float invR2 = 1.0 / (worldRadius * worldRadius);
 	float occ = 0.0;
