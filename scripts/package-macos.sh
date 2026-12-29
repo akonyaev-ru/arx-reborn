@@ -99,7 +99,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.4-beta</string>
+  <string>0.5-beta</string>
   <key>CFBundleVersion</key>
   <string>0.4.0</string>
   <key>LSApplicationCategoryType</key>
