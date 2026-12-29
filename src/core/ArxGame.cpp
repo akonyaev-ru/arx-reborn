@@ -47,6 +47,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <optional>
 #include <sstream>
 #include <string_view>
 
@@ -96,6 +97,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "graphics/VertexBuffer.h"
 #include "graphics/data/FTL.h"
 #include "graphics/data/Mesh.h"
+#include "graphics/data/MeshManipulation.h"
 #include "graphics/data/TextureContainer.h"
 #include "graphics/effects/Fade.h"
 #include "graphics/effects/Fog.h"
@@ -138,6 +140,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "math/Vector.h"
 
 #include "physics/Attractors.h"
+#include "physics/Collisions.h"
 #include "graphics/Raycast.h"
 
 #include "io/fs/FilePath.h"
@@ -617,6 +620,192 @@ static void setBenchmarkUiMode(const std::string & uiMode) {
 	g_benchmarkUiMode = uiMode;
 }
 ARX_PROGRAM_OPTION_ARG("benchmark-ui", "", "Open a 2D UI mode on level load (spells, map, stats, inventory)", &setBenchmarkUiMode, "UIMODE")
+
+static std::optional<bool> g_cliRemasterPhysics;
+static void setCliRemasterPhysics(int enabled) {
+	g_cliRemasterPhysics = (enabled != 0);
+}
+ARX_PROGRAM_OPTION_ARG("remaster-physics", "", "Override remaster NPC physics & reactions (0 or 1)", &setCliRemasterPhysics, "BOOL")
+
+static bool g_sandboxNpcScene = false;
+static void enableSandboxNpcScene() {
+	g_sandboxNpcScene = true;
+	if(g_areaToLoad == AreaId(10)) {
+		g_areaToLoad = AreaId(2);
+	}
+	skipLogo();
+}
+ARX_PROGRAM_OPTION("sandbox-npc", "", "Start an interactive playable NPC physics & animation showcase scene", &enableSandboxNpcScene)
+
+static void setupInteractiveNpcSandbox() {
+	const Vec3f startFeet = player.basePosition();
+	
+	// Comfortable player stats & HP for calm interactive testing of combat, stealth, and throwing
+	player.m_attribute.strength = std::max(player.m_attribute.strength, 18.f);
+	player.m_attribute.dexterity = std::max(player.m_attribute.dexterity, 18.f);
+	player.m_attribute.constitution = std::max(player.m_attribute.constitution, 20.f);
+	player.m_skill.closeCombat = std::max(player.m_skill.closeCombat, 85.f);
+	player.m_skill.stealth = std::max(player.m_skill.stealth, 70.f);
+	player.lifePool.max = std::max(player.lifePool.max, 450.f);
+	player.lifePool.current = player.lifePool.max;
+	
+	// Equip lit torch + 1H sword, and put 2H sword + throwable mugs in inventory
+	if(!player.torch) {
+		if(Entity * torch = AddItem("graph/obj3d/interactive/items/provisions/torch/torch")) {
+			torch->scriptload = 1;
+			SendInitScriptEvent(torch);
+			ARX_PLAYER_ClickedOnTorch(torch);
+		}
+	}
+	if(Entity * sword = AddItem("graph/obj3d/interactive/items/weapons/sword_mx/sword_mx")) {
+		sword->scriptload = 1;
+		SendInitScriptEvent(sword);
+		giveToPlayer(sword);
+		ARX_EQUIPMENT_Equip(entities.player(), sword);
+	}
+	for(const char * invItem : {
+		"graph/obj3d/interactive/items/weapons/sword_2handed_mx/sword_2handed_mx",
+		"graph/obj3d/interactive/items/movable/mug/mug",
+		"graph/obj3d/interactive/items/movable/stone_big/stone_big"
+	}) {
+		if(Entity * it = AddItem(invItem)) {
+			it->scriptload = 1;
+			SendInitScriptEvent(it);
+			giveToPlayer(it);
+		}
+	}
+	
+	// Find cleanest open corridor/hall direction from player spawn
+	float bestScore = -1.f;
+	float bestYaw = MAKEANGLE(player.angle.getYaw());
+	for(int step = 0; step < 12; step++) {
+		const float candYaw = MAKEANGLE(float(step) * 30.f);
+		const Vec3f dir = angleToVectorXZ(candYaw);
+		float score = 0.f;
+		const Vec3f eyeStart = startFeet + Vec3f(0.f, -130.f, 0.f);
+		for(float dist : { 70.f, 125.f, 185.f, 250.f, 320.f }) {
+			const Vec3f probe = startFeet + dir * dist;
+			float floorY = probe.y;
+			EERIEPOLY * ep = CheckInPoly(probe + Vec3f(0.f, -55.f, 0.f), &floorY);
+			if(!ep || (ep->type & (POLY_LAVA | POLY_WATER)) || std::abs(floorY - startFeet.y) > 32.f) {
+				break;
+			}
+			Vec3f hit(0.f);
+			if(!IO_Visible(eyeStart, Vec3f(probe.x, floorY - 115.f, probe.z), &hit)) {
+				break;
+			}
+			score = dist;
+		}
+		if(score > bestScore) {
+			bestScore = score;
+			bestYaw = candYaw;
+		}
+	}
+	
+	player.desiredangle = player.angle = Anglef(0.f, bestYaw, 0.f);
+	const Vec3f fwd = angleToVectorXZ(bestYaw);
+	const Vec3f right(-fwd.z, 0.f, fwd.x);
+	
+	auto snapFloor = [&](Vec3f candidate, Vec3f & outPos) -> bool {
+		float fy = candidate.y;
+		EERIEPOLY * ep = CheckInPoly(candidate + Vec3f(0.f, -60.f, 0.f), &fy);
+		if(!ep || (ep->type & (POLY_LAVA | POLY_WATER)) || std::abs(fy - startFeet.y) > 45.f) {
+			return false;
+		}
+		outPos = Vec3f(candidate.x, fy, candidate.z);
+		return true;
+	};
+	
+	// 1. Friendly Chainmail Guard right in the corridor entrance (test 3D Yaw+Pitch gaze, weapon startle & doorway step-aside)
+	Vec3f guardPos;
+	if(snapFloor(startFeet + fwd * 125.f, guardPos)) {
+		if(Entity * guard = AddNPC("graph/obj3d/interactive/npc/human_base/human_base", -1, IO_IMMEDIATELOAD)) {
+			guard->scriptload = 1;
+			SendInitScriptEvent(guard);
+			EERIE_MESH_TWEAK_Do(guard, TWEAK_HEAD | TWEAK_TORSO | TWEAK_LEGS,
+			                    "graph/obj3d/interactive/npc/human_base/tweaks/human_chainmail.teo");
+			guard->armormaterial = "metal";
+			guard->show = SHOW_FLAG_IN_SCENE;
+			guard->ioflags &= ~(IO_FREEZESCRIPT | IO_PHYSICAL_OFF | IO_NO_COLLISIONS);
+			guard->pos = guard->initpos = guardPos;
+			guard->angle = Anglef(0.f, MAKEANGLE(bestYaw + 180.f), 0.f);
+			guard->physics.cyl = getEntityCylinder(*guard);
+			ARX_NPC_Behaviour_Change(guard, BEHAVIOUR_FRIENDLY, 0);
+			resetNpcRuntimePhysics(*guard);
+		}
+	}
+	
+	// 2. Peaceful Clothed Villager slightly further in the hall with BEHAVIOUR_LOOK_AROUND
+	Vec3f villagerPos;
+	if(snapFloor(startFeet + fwd * 205.f - right * 48.f, villagerPos)
+	   || snapFloor(startFeet + fwd * 195.f + right * 42.f, villagerPos)) {
+		if(Entity * vil = AddNPC("graph/obj3d/interactive/npc/human_base/human_base", -1, IO_IMMEDIATELOAD)) {
+			vil->scriptload = 1;
+			SendInitScriptEvent(vil);
+			EERIE_MESH_TWEAK_Do(vil, TWEAK_HEAD, "graph/obj3d/interactive/npc/human_base/tweaks/human_villager_head4.teo");
+			EERIE_MESH_TWEAK_Do(vil, TWEAK_TORSO, "graph/obj3d/interactive/npc/human_base/tweaks/human_villager_chest2.teo");
+			EERIE_MESH_TWEAK_Do(vil, TWEAK_LEGS, "graph/obj3d/interactive/npc/human_base/tweaks/human_villager_legs1.teo");
+			vil->show = SHOW_FLAG_IN_SCENE;
+			vil->ioflags &= ~(IO_FREEZESCRIPT | IO_PHYSICAL_OFF | IO_NO_COLLISIONS);
+			vil->pos = vil->initpos = villagerPos;
+			vil->angle = Anglef(0.f, MAKEANGLE(bestYaw + 155.f), 0.f);
+			vil->physics.cyl = getEntityCylinder(*vil);
+			ARX_NPC_Behaviour_Change(vil, BEHAVIOUR_FRIENDLY | BEHAVIOUR_LOOK_AROUND, 0);
+			resetNpcRuntimePhysics(*vil);
+		}
+	}
+	
+	// 3. Place throwable & kickable stools, stone, and mug right on the floor beside the player (press F or walk into them)
+	Vec3f propPos;
+	if(snapFloor(startFeet + fwd * 75.f - right * 24.f, propPos) || snapFloor(startFeet + fwd * 75.f, propPos)) {
+		if(Entity * stool = AddItem("graph/obj3d/interactive/items/movable/seat_stool1/seat_stool1")) {
+			stool->scriptload = 1;
+			SendInitScriptEvent(stool);
+			stool->show = SHOW_FLAG_IN_SCENE;
+			stool->pos = stool->initpos = propPos;
+		}
+	}
+	if(snapFloor(startFeet + fwd * 105.f + right * 22.f, propPos)) {
+		if(Entity * stool2 = AddItem("graph/obj3d/interactive/items/movable/seat_stool1/seat_stool1")) {
+			stool2->scriptload = 1;
+			SendInitScriptEvent(stool2);
+			stool2->show = SHOW_FLAG_IN_SCENE;
+			stool2->pos = stool2->initpos = propPos;
+		}
+	}
+	if(snapFloor(startFeet + fwd * 88.f - right * 6.f, propPos)) {
+		if(Entity * stone = AddItem("graph/obj3d/interactive/items/movable/stone_big/stone_big")) {
+			stone->scriptload = 1;
+			SendInitScriptEvent(stone);
+			stone->show = SHOW_FLAG_IN_SCENE;
+			stone->pos = stone->initpos = propPos;
+		}
+	}
+	if(snapFloor(startFeet + fwd * 68.f + right * 16.f, propPos)) {
+		if(Entity * mug = AddItem("graph/obj3d/interactive/items/movable/mug/mug")) {
+			mug->scriptload = 1;
+			SendInitScriptEvent(mug);
+			mug->show = SHOW_FLAG_IN_SCENE;
+			mug->pos = mug->initpos = propPos;
+		}
+	}
+	
+	// 4. Armored Goblin Lord further down the hall (~360 units ahead) alongside level2's native goblin patrol
+	Vec3f lordPos;
+	if(snapFloor(startFeet + fwd * 365.f, lordPos) || snapFloor(startFeet + fwd * 310.f, lordPos)) {
+		if(Entity * lord = AddNPC("graph/obj3d/interactive/npc/goblin_lord/goblin_lord", -1, IO_IMMEDIATELOAD)) {
+			lord->scriptload = 1;
+			SendInitScriptEvent(lord);
+			lord->armormaterial = "metal";
+			lord->show = SHOW_FLAG_IN_SCENE;
+			lord->ioflags &= ~(IO_FREEZESCRIPT | IO_PHYSICAL_OFF | IO_NO_COLLISIONS);
+			lord->pos = lord->initpos = lordPos;
+			lord->angle = Anglef(0.f, MAKEANGLE(bestYaw + 180.f), 0.f);
+			lord->physics.cyl = getEntityCylinder(*lord);
+			resetNpcRuntimePhysics(*lord);
+		}
+	}
+}
 
 static bool HandleGameFlowTransitions() {
 	
@@ -1111,8 +1300,11 @@ void ArxGame::run() {
 		platform::reapZombies();
 		
 		if(m_MainWindow->isVisible() && !m_MainWindow->isMinimized() && m_bReady) {
-			doFrame();
 			m_MainWindow->processEvents(/*waitForEvent = */false);
+			if(!m_RunLoop) {
+				break;
+			}
+			doFrame();
 		} else {
 			m_MainWindow->processEvents(/*waitForEvent = */true);
 		}
@@ -1130,29 +1322,41 @@ void ArxGame::doFrame() {
 	
 	if(config.video.fpsLimit && !benchmark::isEnabled()) {
 		
-		PlatformInstant now = platform::getTime();
-		
-		PlatformDuration lastDuration = now - m_frameStart;
-		m_frameStart = now;
-		
-		int targetFps = config.video.fpsLimit;
-		if(targetFps <= 0) {
-			targetFps = m_MainWindow->getDisplayMode().refresh;
-			if(targetFps <= 0) {
-				targetFps = 60;
-			}
-			if(config.video.vsync) {
-				// Give Vsync some headroom in case the refresh rate was rounded down
-				targetFps += 1;
-			}
+		const bool hwVsyncBlocks = (GRenderer && GRenderer->isHardwareVSyncBlocking());
+		int displayRefresh = m_MainWindow->getDisplayMode().refresh;
+		if(displayRefresh <= 0) {
+			displayRefresh = 60;
 		}
-		PlatformDuration targetDuration = std::chrono::microseconds(1s) / targetFps;
 		
-		PlatformDuration min = -targetDuration.value();
-		m_frameDelta = arx::clamp(m_frameDelta + targetDuration - lastDuration, min, targetDuration);
-		
-		if(m_frameDelta > 0) {
-			Thread::sleep(m_frameDelta);
+		// Never run a competing software nanosleep loop against blocking hardware Metal/Vulkan VSync
+		// unless the user explicitly requested a lower FPS cap than the display refresh rate.
+		const bool coveredByHwVsync = hwVsyncBlocks
+		                              && (config.video.fpsLimit < 0 || config.video.fpsLimit >= displayRefresh);
+		if(coveredByHwVsync) {
+			m_frameStart = platform::getTime();
+			m_frameDelta = 0;
+		} else {
+			PlatformInstant now = platform::getTime();
+			
+			PlatformDuration lastDuration = now - m_frameStart;
+			m_frameStart = now;
+			
+			int targetFps = config.video.fpsLimit;
+			if(targetFps <= 0) {
+				targetFps = displayRefresh;
+				if(config.video.vsync) {
+					// Give Vsync some headroom in case the refresh rate was rounded down
+					targetFps += 1;
+				}
+			}
+			PlatformDuration targetDuration = std::chrono::microseconds(1s) / targetFps;
+			
+			PlatformDuration min = -targetDuration.value();
+			m_frameDelta = arx::clamp(m_frameDelta + targetDuration - lastDuration, min, targetDuration);
+			
+			if(m_frameDelta > 0) {
+				Thread::sleep(m_frameDelta);
+			}
 		}
 		
 	}
@@ -1188,7 +1392,9 @@ void ArxGame::doFrame() {
 	   && (CHANGE_LEVEL_ICON == ChangeLevelNow
 	       || config.input.quickLevelTransition == ChangeLevelImmediately
 	       || (config.input.quickLevelTransition == JumpToChangeLevel
-	           && GInput->actionPressed(CONTROLS_CUST_JUMP)))) {
+	           && (config.input.remasterPhysics
+	               ? GInput->actionNowPressed(CONTROLS_CUST_JUMP)
+	               : GInput->actionPressed(CONTROLS_CUST_JUMP))))) {
 		// TODO allow binding the same key to multiple actions so that we can have a separate binding for this
 		benchmark::begin(benchmark::LoadLevel);
 		LogDebug("teleport to " << g_teleportToArea << " " << TELEPORT_TO_POSITION << " " << TELEPORT_TO_ANGLE);
@@ -1243,6 +1449,13 @@ void ArxGame::doFrame() {
 	if(g_requestLevelInit) {
 		g_requestLevelInit = false;
 		levelInit();
+		if(g_cliRemasterPhysics.has_value()) {
+			config.input.remasterPhysics = *g_cliRemasterPhysics;
+		}
+		if(g_sandboxNpcScene) {
+			g_sandboxNpcScene = false;
+			setupInteractiveNpcSandbox();
+		}
 		if(!g_cinematicToLoad.empty()) {
 			cinematicPrepare(g_cinematicToLoad, false);
 			g_cinematicToLoad.clear();
@@ -1253,6 +1466,9 @@ void ArxGame::doFrame() {
 			} else if(g_benchmarkUiMode == "options_render") {
 				ARX_MENU_Launch(false);
 				g_pendingBenchmarkMenuPage = Page_OptionsRender;
+			} else if(g_benchmarkUiMode == "options_input") {
+				ARX_MENU_Launch(false);
+				g_pendingBenchmarkMenuPage = Page_OptionsInput;
 			} else {
 				TRUE_PLAYER_MOUSELOOK_ON = false;
 				player.rune_flags = RuneFlags::all();
@@ -1364,9 +1580,10 @@ void ArxGame::updateFirstPersonCamera() {
 						animlayer[i].flags |= EA_PAUSED;
 					}
 				}
-				Skeleton skeleton = *io->obj->m_skeleton;
-				animateSkeleton(io, animlayer, skeleton);
-				g_playerCameraStablePos = skeleton.bones[viewGroup].anim(io->obj->vertexlocal[viewVertex]);
+				static Skeleton s_cameraScratchSkeleton;
+				s_cameraScratchSkeleton = *io->obj->m_skeleton;
+				animateSkeleton(io, animlayer, s_cameraScratchSkeleton);
+				g_playerCameraStablePos = s_cameraScratchSkeleton.bones[viewGroup].anim(io->obj->vertexlocal[viewVertex]);
 			}
 			
 			if(!config.video.viewBobbing) {
@@ -1390,6 +1607,10 @@ void ArxGame::updateFirstPersonCamera() {
 	if(EXTERNALVIEW) {
 		g_playerCameraStablePos = g_playerCamera.m_pos = (g_playerCamera.m_pos + targetPos) * 0.5f;
 		g_playerCamera.angle = interpolate(g_playerCamera.angle, targetAngle, 0.1f);
+	} else if(config.input.remasterPhysics) {
+		const float camOffsetY = updatePlayerJumpCameraOffset(toS(g_platformTime.lastFrameDuration()));
+		g_playerCamera.m_pos.y += camOffsetY;
+		g_playerCameraStablePos.y += camOffsetY;
 	}
 	
 }

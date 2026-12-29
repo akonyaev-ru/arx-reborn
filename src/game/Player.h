@@ -467,4 +467,10 @@ void ForcePlayerLookAtIO(Entity * io);
 
 void ARX_SPSound();
 
+void notifyPlayerJumpInputPressed();
+void notifyPlayerCameraStepOffset(float deltaY);
+void notifyPlayerCameraLanding(float impactVy);
+float updatePlayerJumpCameraOffset(float dtSec);
+void resetPlayerJumpRemasterState();
+
 #endif // ARX_GAME_PLAYER_H

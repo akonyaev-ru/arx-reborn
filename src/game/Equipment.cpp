@@ -63,6 +63,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "game/NPC.h"
 #include "game/Player.h"
 #include "game/Spells.h"
+#include "game/npc/NpcPhysics.h"
 
 #include "gui/Dragging.h"
 #include "gui/Interface.h"
@@ -540,6 +541,10 @@ float ARX_EQUIPMENT_ComputeDamages(Entity * io_source, Entity * io_target, float
 	
 	float chance = 100.f - (ac - attack);
 	if(Random::getf(0.f, 100.f) > chance) {
+		if(io_target && (io_target->ioflags & IO_NPC) && io_target != entities.player() && io_source) {
+			Vec3f hitDir = io_target->pos - io_source->pos;
+			applyNpcHitImpulse(*io_target, hitDir, position ? position : &io_target->pos, std::max(dmgs, 6.f), true);
+		}
 		return 0.f;
 	}
 	
@@ -566,12 +571,22 @@ float ARX_EQUIPMENT_ComputeDamages(Entity * io_source, Entity * io_target, float
 		} else {
 			
 			Vec3f ppos = io_source->pos - io_target->pos;
-			ppos = glm::normalize(ppos);
+			float plen2 = glm::dot(ppos, ppos);
+			ppos = (plen2 > 1e-6f) ? (ppos * (1.f / std::sqrt(plen2))) : Vec3f(0.f, 0.f, -1.f);
 			
 			// Push the NPC
-			io_target->forcedmove += ppos * -dmgs;
+			if(!isRemasterPhysicsEnabled() || canPhysicallyDisplaceNpc(*io_target)) {
+				io_target->forcedmove += ppos * -dmgs;
+				if(isRemasterPhysicsEnabled()) {
+					float fmLen = glm::length(io_target->forcedmove);
+					if(fmLen > 85.f) {
+						io_target->forcedmove *= (85.f / fmLen);
+					}
+				}
+			}
 			
 			Vec3f * targetPosition = position ? position : &io_target->pos;
+			applyNpcHitImpulse(*io_target, -ppos, targetPosition, dmgs, false);
 			damageNpc(*io_target, dmgs, io_source, nullptr, type, targetPosition);
 		}
 	}
@@ -668,7 +683,9 @@ bool ARX_EQUIPMENT_Strike_Check(Entity * io_source, Entity * io_weapon, float ra
 						
 						if(target->ioflags & IO_NPC) {
 							ret = true;
-							target->spark_n_blood = 0;
+							if(!isRemasterPhysicsEnabled() || !io_source->isHit) {
+								target->spark_n_blood = 0;
+							}
 							target->_npcdata->SPLAT_TOT_NB = 0;
 
 							if(drain_life > 0.f) {
@@ -733,7 +750,7 @@ bool ARX_EQUIPMENT_Strike_Check(Entity * io_source, Entity * io_weapon, float ra
 						if(target->spark_n_blood == SP_SPARKING)
 							nb = Random::getu(0, 3);
 						else
-							nb = 30;
+							nb = isRemasterPhysicsEnabled() ? 18 : 30;
 
 						if(target->ioflags & IO_ITEM)
 							nb = 1;
@@ -742,7 +759,7 @@ bool ARX_EQUIPMENT_Strike_Check(Entity * io_source, Entity * io_weapon, float ra
 						spawnAudibleSound(pos, *io_source);
 						target->spark_n_blood = SP_SPARKING;
 
-						if(!(target->ioflags & IO_NPC))
+						if(io_source == entities.player())
 							HIT_SPARK = true;
 					} else if((target->ioflags & IO_FIX) || (target->ioflags & IO_ITEM)) {
 						unsigned int nb;
@@ -775,7 +792,9 @@ bool ARX_EQUIPMENT_Strike_Check(Entity * io_source, Entity * io_weapon, float ra
 								weapon_material = io_weapon->weaponmaterial;
 							}
 							
-							if(target->material != MATERIAL_NONE) {
+							if((target->ioflags & IO_NPC) && !target->armormaterial.empty()) {
+								ARX_SOUND_PlayCollision(weapon_material, target->armormaterial, 1.f, 1.f, sphere.origin, nullptr);
+							} else if(target->material != MATERIAL_NONE) {
 								const char * matStr = ARX_MATERIAL_GetNameById(target->material);
 								ARX_SOUND_PlayCollision(weapon_material, matStr, 1.f, 1.f, sphere.origin, nullptr);
 							}

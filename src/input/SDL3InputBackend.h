@@ -48,6 +48,7 @@ public:
 	bool getAbsoluteMouseCoords(int & absX, int & absY) const override;
 	void setAbsoluteMouseCoords(int absX, int absY) override;
 	void getRelativeMouseCoords(int & relX, int & relY, int & wheelDir) const override;
+	void getRelativeMouseCoordsFloat(float & relX, float & relY, int & wheelDir) const override;
 	void getMouseButtonClickCount(int buttonId, int & numClick, int & numUnClick) const override;
 	
 	// Keyboard
@@ -70,6 +71,7 @@ private:
 	float wheelAccum;
 	Vec2i cursorAbs;
 	Vec2i cursorRel;
+	Vec2f cursorRelFloat;
 	Vec2f cursorRelAccum;
 	bool cursorInWindow;
 	bool keyStates[Keyboard::KeyCount];

@@ -28,6 +28,19 @@ Upgrades all remaining 2D and FX assets (`<name>.png` without `_normal`/`_orm` s
 4. **Additive Fire, Torch, Spell & Blood Particle Sprites (`graph/particles/**`, `graph/obj3d/textures/{(fx)_*,[sfx]_*,[dust]_*,spells/*}`):** 4× sprites with smooth black-floor clamping so additive HDR Bloom (`BlendOne, BlendOne`) never draws rectangular boxes around flames or magic flares.
 5. **All 30 Story `.cin` Cutscene Illustrations (`graph/interface/illustrations/illust/*.tga`):** 4× neural upscale capped to `<= 8192 px` for seamless single-texture GPU playback (fixing `sylib_arbre.tga`'s dummy zero alpha channel and eliminating 1998 Voodoo2 `256×256` tile seams).
 
+## 3. Heavy Multi-Material NPC, Hero, Armor, Shield & Weapon Upgrade (`remaster_npc_equip.py` — `381` assets → `927` maps)
+
+Upgrades all `273` 3D character, armor, shield, weapon, and ring UV atlases (`819` PBR maps) plus all `108` 2D equipment inventory icons (`*[icon].bmp`):
+
+1. **Heavy Transformer Super-Resolution (`DRCT-L` + `DAT`, `0 px` UV shift):**
+   - Clean `.bmp` sheets and equipment icons use **`4xNomos2_hq_drct-l`** (`DRCT-L`); compressed `.jpg` sheets use a `55/45` ensemble of **`4xNomos8kDAT` + `4xRealWebPhoto_v4_drct-l`** with low-frequency color-balance preservation.
+2. **Per-Pixel Multi-Material Intrinsic PBR (`_orm.png`):**
+   - Combines **`prs-eth/marigold-iid-appearance-v1-1`** (`de-lit Albedo`, `Roughness`, `Metallicity`) with chromaticity and micro-contrast separation so heterogeneous UV sheets keep organic faces/hands/beards/cloth/wood matte (`Metallic = 0.0`, `Roughness 0.63–0.95`) while chainmail links, plate armor, Ylside steel, crowns, shields, blades, and gold trims catch live 32-light Cook-Torrance GGX highlights (`Metallic 0.82–0.95`, `Roughness 0.24–0.50`).
+3. **De-lit OpenGL (`+Y`) Tangent-Space Normal Maps (`_normal.png`):**
+   - Evaluates `1x-PBRify_NormalV3` + `1x-PBRify_Height` on blended SR + Marigold de-lit albedo and scales relief per-pixel (`0.26×` smooth skin, `0.82×` cloth/leather/wood, `1.24×` armor/chainmail/blades).
+4. **Polite macOS Metal Throttling (`--yield-ms`, default `45 ms` on `mps`):**
+   - Runs `160×160` micro-tiles with `os.nice(15)` and explicit GPU sync/yield pauses so macOS `WindowServer` stays completely responsive during background batch runs.
+
 ## Usage
 
 1. Download the CC0 `PBRify_Remix v1.7.2` + `4x-PBRify_RPLKSRd_V3.pth` weights from [Kim2091/PBRify_Remix](https://github.com/Kim2091/PBRify_Remix/releases) and [Kim2091/Kim2091-Models](https://github.com/Kim2091/Kim2091-Models/releases).

@@ -71,6 +71,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "game/Spells.h"
 #include "game/effect/Quake.h"
 #include "game/npc/Dismemberment.h"
+#include "game/npc/NpcPhysics.h"
 
 #include "gui/Dragging.h"
 #include "gui/Speech.h"
@@ -688,11 +689,28 @@ static void pushEntity(Entity & entity, const Entity & source, float power) {
 	
 	if(power > 0.f) {
 		
-		Vec3f vect = glm::normalize(entity.pos - source.pos) * (power * 0.05f);
+		Vec3f delta = entity.pos - source.pos;
+		float len2 = glm::dot(delta, delta);
+		if(len2 <= 1e-6f) {
+			return;
+		}
+		Vec3f dir = delta * (1.f / std::sqrt(len2));
+		Vec3f vect = dir * (power * 0.05f);
 		arx_assert(isallfinite(vect));
 		
 		if(entity == *entities.player()) {
 			PUSH_PLAYER_FORCE = vect; // TODO why not +=?
+		} else if(isRemasterPhysicsEnabled()) {
+			if(canPhysicallyDisplaceNpc(entity)) {
+				Vec3f pushXZ(dir.x, 0.f, dir.z);
+				float pushMag = glm::clamp(power * 0.65f, 0.f, 75.f);
+				entity.forcedmove += pushXZ * pushMag;
+				float fmLen = glm::length(entity.forcedmove);
+				if(fmLen > 85.f) {
+					entity.forcedmove *= (85.f / fmLen);
+				}
+			}
+			applyNpcHitImpulse(entity, dir, &entity.pos, power * 0.5f, false);
 		} else {
 			entity.move += vect;
 		}

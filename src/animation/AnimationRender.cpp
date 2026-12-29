@@ -60,6 +60,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "game/NPC.h"
 #include "game/Player.h"
 #include "game/Spells.h"
+#include "game/npc/NpcPhysics.h"
 #include "game/spell/Cheat.h"
 
 #include "graphics/BaseGraphicsTypes.h"
@@ -1224,7 +1225,8 @@ static void StoreEntityMovement(Entity * io, Vec3f & ftr, float scale) {
  */
 static void Cedric_AnimateObject(Skeleton * obj, AnimLayer * animlayer) {
 	
-	std::vector<unsigned char> grps(obj->bones.size());
+	static thread_local std::vector<unsigned char> grps;
+	grps.assign(obj->bones.size(), 0);
 
 	for(long count = MAX_ANIM_LAYERS - 1; count >= 0; count--) {
 		
@@ -1414,6 +1416,9 @@ static void animateSkeleton(EERIE_3DOBJ * eobj, AnimLayer * animlayer,
 				skeleton.bones[group].init.quat = angleToQuatForExtraRotation(extraRotation->group_rotate[k]);
 			}
 		}
+	}
+	if(isNpc && io) {
+		applyNpcRuntimeBoneRotations(*io, skeleton);
 	}
 	
 	// Perform animation in Local space

@@ -117,6 +117,26 @@ void main() {
 	vec3 rayDir = ray / max(totalDist, 1e-4);
 	int lightCount = int(u.cameraPosAndCount.w + 0.5);
 
+	int activeSlots[4];
+	int activeLights[4];
+	int activeVolCount = 0;
+	for(int slot = 0; slot < 4; slot++) {
+		if(u.shadowFarEn[slot].y < 0.5) {
+			continue;
+		}
+		int li = int(u.shadowFarEn[slot].z + 0.5);
+		if(li < 0 || li >= lightCount || li >= 32 || u.lights[li].meta.z < 0.5) {
+			continue;
+		}
+		activeSlots[activeVolCount] = slot;
+		activeLights[activeVolCount] = li;
+		activeVolCount++;
+	}
+	if(activeVolCount == 0 && u.screenAndAmbient.w <= 1e-5) {
+		out_vol = vec4(0.0);
+		return;
+	}
+
 	const int STEPS = 12;
 	float stepLen = marchDist / float(STEPS);
 	vec2 px = v_uv * u.screenAndAmbient.xy;
@@ -135,32 +155,26 @@ void main() {
 			continue;
 		}
 
-		float visSlot[4];
-		visSlot[0] = (u.shadowFarEn[0].y > 0.5) ? sampleShadowPoint(0, P) : 1.0;
-		visSlot[1] = (u.shadowFarEn[1].y > 0.5) ? sampleShadowPoint(1, P) : 1.0;
-		visSlot[2] = (u.shadowFarEn[2].y > 0.5) ? sampleShadowPoint(2, P) : 1.0;
-		visSlot[3] = (u.shadowFarEn[3].y > 0.5) ? sampleShadowPoint(3, P) : 1.0;
-
 		vec3 stepLight = vec3(0.0);
-		for(int i = 0; i < 32; i++) {
-			if(i >= lightCount) {
+		for(int k = 0; k < 4; k++) {
+			if(k >= activeVolCount) {
 				break;
 			}
-			// Only scatter volumetric air around shadow-mapped real fire/torches so fog can NEVER bleed through solid walls/ridges!
-			if(u.lights[i].meta.z < 0.5) {
-				continue;
-			}
-			int slot = (u.lights[i].meta.w >= -0.2) ? int(u.lights[i].meta.w + 0.5) : -1;
-			if(slot < 0 || slot >= 4) {
-				continue;
-			}
+			int slot = activeSlots[k];
+			int li = activeLights[k];
 
-			vec3 toL = u.lights[i].posRadius.xyz - P;
-			float radius = max(u.lights[i].posRadius.w, 1.0);
+			vec3 toL = u.lights[li].posRadius.xyz - P;
+			float radius = max(u.lights[li].posRadius.w, 1.0);
 			float d2 = dot(toL, toL);
 			if(d2 >= radius * radius || d2 < 9.0) {
 				continue;
 			}
+
+			float vis = sampleShadowPoint(slot, P);
+			if(vis <= 0.0) {
+				continue;
+			}
+
 			float d = sqrt(d2);
 			vec3 L = toL / d;
 
@@ -168,10 +182,9 @@ void main() {
 			float att = clamp(1.0 - d / radius, 0.0, 1.0);
 			att = (att * att * coreFade) / (2.2 + d2 * 0.000028);
 
-			float vis = visSlot[slot];
 			float cosTheta = dot(rayDir, L);
 			float phase = mix(1.0 / (4.0 * PI), hgPhase(cosTheta, g), 0.48);
-			vec3 contrib = u.lights[i].colorInt.rgb * (u.lights[i].colorInt.w * att * phase * vis);
+			vec3 contrib = u.lights[li].colorInt.rgb * (u.lights[li].colorInt.w * att * phase * vis);
 			stepLight += min(contrib, vec3(0.09));
 		}
 

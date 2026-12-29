@@ -911,8 +911,10 @@ void ArxGame::managePlayerControls() {
 	}
 	
 	// Checks JUMP Key Status.
-	if(player.jumpphase == NotJumping && GInput->actionNowPressed(CONTROLS_CUST_JUMP) && !player.levitate) {
+	if((config.input.remasterPhysics || player.jumpphase == NotJumping)
+	   && GInput->actionNowPressed(CONTROLS_CUST_JUMP) && !player.levitate) {
 		REQUEST_JUMP = g_platformTime.frameStart();
+		notifyPlayerJumpInputPressed();
 	}
 	
 	// MAGIC

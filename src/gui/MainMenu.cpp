@@ -1408,7 +1408,9 @@ public:
 	
 	InputOptionsMenuPage()
 		: MenuPage(Page_OptionsInput)
-	{ }
+	{
+		m_rowSpacing = 7;
+	}
 	
 	void init() override {
 		
@@ -1538,6 +1540,17 @@ public:
 			cb->setChecked(config.input.improvedBowAim);
 			cb->stateChanged = [](bool checked) noexcept {
 				config.input.improvedBowAim = checked;
+			};
+			addCenter(std::move(cb));
+		}
+		
+		{
+			const bool isRu = (config.interface.language.compare(0, 2, "ru") == 0);
+			std::string_view label = isRu ? "Живая физика и реакции NPC" : "Remaster NPC Physics & Reactions";
+			auto cb = std::make_unique<CheckboxWidget>(checkboxSize(), hFontMenu, label);
+			cb->setChecked(config.input.remasterPhysics);
+			cb->stateChanged = [](bool checked) noexcept {
+				config.input.remasterPhysics = checked;
 			};
 			addCenter(std::move(cb));
 		}

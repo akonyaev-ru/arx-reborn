@@ -41,6 +41,7 @@ SDL3InputBackend::SDL3InputBackend(SDL3Window * window)
 	, wheelAccum(0.f)
 	, cursorAbs(0)
 	, cursorRel(0)
+	, cursorRelFloat(0.f)
 	, cursorRelAccum(0.f)
 	, cursorInWindow(false)
 	, currentWheel(0)
@@ -309,10 +310,11 @@ bool SDL3InputBackend::update() {
 	std::copy(clickCount, clickCount + std::size(clickCount), currentClickCount);
 	std::copy(unclickCount, unclickCount + std::size(unclickCount), currentUnclickCount);
 	
+	cursorRelFloat = cursorRelAccum;
 	int relX = int(std::trunc(cursorRelAccum.x));
 	int relY = int(std::trunc(cursorRelAccum.y));
 	cursorRel = Vec2i(relX, relY);
-	cursorRelAccum -= Vec2f(float(relX), float(relY));
+	cursorRelAccum = Vec2f(0.f);
 	
 	std::fill_n(clickCount, std::size(clickCount), 0);
 	std::fill_n(unclickCount, std::size(unclickCount), 0);
@@ -345,6 +347,12 @@ void SDL3InputBackend::setAbsoluteMouseCoords(int absX, int absY) {
 void SDL3InputBackend::getRelativeMouseCoords(int & relX, int & relY, int & wheelDir) const {
 	relX = cursorRel.x;
 	relY = cursorRel.y;
+	wheelDir = currentWheel;
+}
+
+void SDL3InputBackend::getRelativeMouseCoordsFloat(float & relX, float & relY, int & wheelDir) const {
+	relX = cursorRelFloat.x;
+	relY = cursorRelFloat.y;
 	wheelDir = currentWheel;
 }
 

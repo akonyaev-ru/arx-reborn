@@ -62,6 +62,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "ai/Paths.h"
 
 #include "core/Application.h"
+#include "core/Config.h"
 #include "core/Localisation.h"
 #include "core/GameTime.h"
 #include "core/Core.h"
@@ -73,6 +74,8 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "game/Item.h"
 #include "game/Missile.h"
 #include "game/NPC.h"
+#include "game/npc/NpcPhysics.h"
+#include "game/npc/NpcPhysicsMath.h"
 #include "game/effect/Quake.h"
 #include "game/magic/Precast.h"
 #include "game/spell/FlyingEye.h"
@@ -110,6 +113,8 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "io/resource/PakReader.h"
 #include "io/fs/Filesystem.h"
 #include "io/log/Logger.h"
+
+#include "input/Input.h"
 
 #include "math/Angle.h"
 #include "math/Random.h"
@@ -1527,41 +1532,61 @@ void ARX_PLAYER_Manage_Visual() {
 				player.jumpphase = JumpAscending;
 				request0_anim = alist[ANIM_JUMP_UP];
 				player.jumpstarttime = g_platformTime.frameStart();
-				player.jumplastposition = -1.f;
+				player.jumplastposition = config.input.remasterPhysics ? 0.f : -1.f;
 				request0_loop = false;
 				break;
 			}
 			case JumpAscending: { // Moving up
 				request0_anim = alist[ANIM_JUMP_UP];
-				if(player.jumplastposition >= 1.f) {
+				const bool reachedApex = config.input.remasterPhysics
+				                         ? (player.physics.velocity.y >= -0.05f)
+				                         : (player.jumplastposition >= 1.f);
+				if(reachedApex) {
 					player.jumpphase = JumpDescending;
 					request0_anim = alist[ANIM_JUMP_CYCLE];
+					request0_loop = config.input.remasterPhysics;
 					ARX_PLAYER_StartFall();
+				} else {
+					request0_loop = false;
 				}
-				request0_loop = false;
 				break;
 			}
-			case JumpDescending: { // Post-synch
-				LAST_JUMP_ENDTIME = g_platformTime.frameStart();
-				if((layer0.cur_anim == alist[ANIM_JUMP_END] && (layer0.flags & EA_ANIMEND))
-				   || player.onfirmground) {
-					player.jumpphase = JumpEnd;
-					request0_anim = alist[ANIM_JUMP_END_PART2];
+			case JumpDescending: { // Airborne descent -> landing contact
+				if(config.input.remasterPhysics) {
+					if(player.onfirmground) {
+						LAST_JUMP_ENDTIME = g_platformTime.frameStart();
+						player.jumpphase = JumpEnd;
+						request0_anim = alist[ANIM_JUMP_END_PART2];
+						request0_loop = false;
+					} else {
+						request0_anim = alist[ANIM_JUMP_CYCLE] ? alist[ANIM_JUMP_CYCLE] : alist[ANIM_JUMP_END];
+						request0_loop = (alist[ANIM_JUMP_CYCLE] != nullptr);
+					}
 				} else {
-					request0_anim = alist[ANIM_JUMP_END];
+					LAST_JUMP_ENDTIME = g_platformTime.frameStart();
+					if((layer0.cur_anim == alist[ANIM_JUMP_END] && (layer0.flags & EA_ANIMEND))
+					   || player.onfirmground) {
+						player.jumpphase = JumpEnd;
+						request0_anim = alist[ANIM_JUMP_END_PART2];
+					} else {
+						request0_anim = alist[ANIM_JUMP_END];
+					}
+					request0_loop = false;
 				}
-				request0_loop = false;
 				break;
 			}
 			case JumpEnd: { // Post-synch
-				LAST_JUMP_ENDTIME = g_platformTime.frameStart();
+				if(!config.input.remasterPhysics) {
+					LAST_JUMP_ENDTIME = g_platformTime.frameStart();
+				}
+				const float moveThreshold = config.input.remasterPhysics ? (1.8f / TARGET_DT) : (4.f / TARGET_DT);
+				const AnimationDuration minEndTime = config.input.remasterPhysics ? 35ms : 1ms;
 				if(layer0.cur_anim == alist[ANIM_JUMP_END_PART2] && (layer0.flags & EA_ANIMEND)) {
 					AcquireLastAnim(io);
 					player.jumpphase = NotJumping;
 				} else if(layer0.cur_anim == alist[ANIM_JUMP_END_PART2]
-				          && glm::abs(player.physics.velocity.x) + glm::abs(player.physics.velocity.z)
-				             > (4.f / TARGET_DT)
-				          && layer0.ctime > 1ms) {
+				          && glm::abs(player.physics.velocity.x) + glm::abs(player.physics.velocity.z) > moveThreshold
+				          && layer0.ctime > minEndTime) {
 					AcquireLastAnim(io);
 					player.jumpphase = NotJumping;
 				} else {
@@ -1732,6 +1757,110 @@ PlatformInstant REQUEST_JUMP = 0;
 
 PlatformInstant LAST_JUMP_ENDTIME = 0;
 
+namespace {
+
+struct RemasterJumpState {
+	GameInstant lastJumpPressTime = 0;
+	GameInstant lastGroundedTime = 0;
+	GameInstant lastTakeoffTime = 0;
+	float jumpElapsedMs = 0.f;
+	float jumpStartY = 0.f;
+	float lastAirborneVy = 0.f;
+	bool hasJumpPress = false;
+	bool hasGroundedSample = false;
+	bool activeBallisticJump = false;
+	bool coyoteConsumed = false;
+	bool frameHoldingJump = false;
+	Vec3f frameWishDirXZ = Vec3f(0.f);
+	float camOffsetY = 0.f;
+	float camVelY = 0.f;
+};
+
+RemasterJumpState s_remasterJump;
+
+bool tryRemasterAirLedgeStepUp(const Vec3f & desiredDeltaXZ) {
+	if(!entities.player() || player.physics.velocity.y < -0.35f) {
+		return false;
+	}
+	const float wishLen2 = glm::dot(s_remasterJump.frameWishDirXZ, s_remasterJump.frameWishDirXZ);
+	const float moveLen2 = desiredDeltaXZ.x * desiredDeltaXZ.x + desiredDeltaXZ.z * desiredDeltaXZ.z;
+	if(wishLen2 < 0.04f || moveLen2 < 1e-4f) {
+		return false;
+	}
+	
+	const Vec3f oldOrigin = player.physics.cyl.origin;
+	const Vec3f stepDir = glm::normalize(Vec3f(desiredDeltaXZ.x, 0.f, desiredDeltaXZ.z));
+	const float forwardProbe = std::max(glm::length(Vec3f(desiredDeltaXZ.x, 0.f, desiredDeltaXZ.z)), 8.f);
+	
+	static const float kStepHeights[] = { 18.f, 36.f, npc_physics::kMaxLedgeStepUp };
+	for(float stepUp : kStepHeights) {
+		Cylinder cand(oldOrigin + Vec3f(stepDir.x * forwardProbe, -stepUp, stepDir.z * forwardProbe),
+		              player.physics.cyl.radius, player.physics.cyl.height);
+		if(CheckAnythingInCylinder(cand, entities.player(), CFLAG_PLAYER | CFLAG_JUST_TEST) < 0.f) {
+			continue;
+		}
+		
+		// Verify real floor support directly beneath the elevated cylinder (and never auto-step onto lava)
+		Cylinder supportProbe = cand;
+		supportProbe.origin.y += stepUp + 4.f;
+		if(CheckAnythingInCylinder(supportProbe, entities.player(), CFLAG_PLAYER | CFLAG_JUST_TEST) >= 0.f) {
+			continue;
+		}
+		
+		Cylinder settled = cand;
+		if(!AttemptValidCylinderPos(settled, entities.player(), CFLAG_PLAYER | CFLAG_RETURN_HEIGHT)) {
+			continue;
+		}
+		const float actualStepUp = oldOrigin.y - settled.origin.y;
+		if(actualStepUp <= 1.f || actualStepUp > npc_physics::kMaxLedgeStepUp + 2.f) {
+			continue;
+		}
+		
+		float polyY = 0.f;
+		EERIEPOLY * supportPoly = CheckInPoly(settled.origin + Vec3f(0.f, -32.f, 0.f), &polyY);
+		if(!supportPoly || (supportPoly->type & POLY_LAVA)) {
+			continue;
+		}
+		
+		player.physics.cyl = settled;
+		player.physics.velocity.y = std::min(player.physics.velocity.y, 0.f);
+		notifyPlayerCameraStepOffset(oldOrigin.y - settled.origin.y);
+		return true;
+	}
+	return false;
+}
+
+} // namespace
+
+void notifyPlayerJumpInputPressed() {
+	s_remasterJump.lastJumpPressTime = g_gameTime.now();
+	s_remasterJump.hasJumpPress = true;
+}
+
+void notifyPlayerCameraStepOffset(float deltaY) {
+	// Keep world camera Y continuous across an upward step (oldOrigin.y - newOrigin.y > 0) and decay via spring
+	s_remasterJump.camOffsetY = glm::clamp(s_remasterJump.camOffsetY + deltaY, -56.f, 48.f);
+}
+
+void notifyPlayerCameraLanding(float impactVy) {
+	if(impactVy > 0.f) {
+		// Analytical peak of critically damped omega_n=19 spring is v0 / (e * 19) = v0 / 51.65:
+		// normal jump landing (vy ~ 1.09) -> v0 ~ 490 -> ~9.5-unit tactile knee-bend dip; high fall -> ~14.7 units.
+		s_remasterJump.camVelY += glm::clamp(impactVy * 450.f, 95.f, 760.f);
+	} else if(impactVy < 0.f) {
+		s_remasterJump.camVelY += glm::clamp(impactVy * 520.f, -155.f, -45.f);
+	}
+}
+
+float updatePlayerJumpCameraOffset(float dtSec) {
+	npc_physics::stepLandingCameraSpring(s_remasterJump.camOffsetY, s_remasterJump.camVelY, dtSec);
+	return s_remasterJump.camOffsetY;
+}
+
+void resetPlayerJumpRemasterState() {
+	s_remasterJump = RemasterJumpState{};
+}
+
 static bool Valid_Jump_Pos() {
 	
 	if(LAST_ON_PLATFORM || player.climbing) {
@@ -1789,8 +1918,100 @@ static void PlayerMovementIterate(float DeltaTime) {
 	float d = 0;
 	
 	if(USE_PLAYERCOLLISIONS) {
-		// A jump is requested so let's go !
-		if(REQUEST_JUMP != 0) {
+		const bool remasterJump = config.input.remasterPhysics;
+		const GameInstant gameNow = g_gameTime.now();
+		
+		if(!remasterJump && s_remasterJump.activeBallisticJump) {
+			s_remasterJump.activeBallisticJump = false;
+		}
+		
+		if(remasterJump) {
+			if(s_remasterJump.hasJumpPress
+			   && toMsf(gameNow - s_remasterJump.lastJumpPressTime) > npc_physics::kJumpBufferMs) {
+				s_remasterJump.hasJumpPress = false;
+				REQUEST_JUMP = 0;
+			}
+			const bool currentlyGrounded = (TRUE_FIRM_GROUND != 0 || LAST_ON_PLATFORM != 0 || player.climbing)
+			                               && player.jumpphase != JumpAscending;
+			if(currentlyGrounded) {
+				s_remasterJump.lastGroundedTime = gameNow;
+				s_remasterJump.hasGroundedSample = true;
+				s_remasterJump.coyoteConsumed = false;
+			}
+			
+			const bool withinCoyote = s_remasterJump.hasGroundedSample
+			                          && !s_remasterJump.coyoteConsumed
+			                          && player.jumpphase != JumpAscending
+			                          && toMsf(gameNow - s_remasterJump.lastGroundedTime) <= npc_physics::kJumpCoyoteMs;
+			const bool cooldownDone = (s_remasterJump.lastTakeoffTime == GameInstant(0))
+			                          || toMsf(gameNow - s_remasterJump.lastTakeoffTime) >= 85.f;
+			
+			if(s_remasterJump.hasJumpPress && cooldownDone && !player.levitate) {
+				bool standClear = true;
+				if((player.m_currentMovement & PLAYER_CROUCH)
+				   || player.physics.cyl.height > player.baseHeight()) {
+					float old = player.physics.cyl.height;
+					player.physics.cyl.height = player.baseHeight();
+					player.physics.cyl.origin = player.basePosition();
+					float anything = CheckAnythingInCylinder(player.physics.cyl, entities.player(), CFLAG_JUST_TEST);
+					if(anything < 0.f) {
+						player.m_currentMovement |= PLAYER_CROUCH;
+						player.physics.cyl.height = old;
+						s_remasterJump.hasJumpPress = false;
+						REQUEST_JUMP = 0;
+						standClear = false;
+					} else {
+						bGCroucheToggle = false;
+						player.m_currentMovement &= ~PLAYER_CROUCH;
+						player.physics.cyl.height = player.baseHeight();
+					}
+				}
+				
+				const bool canJumpHere = currentlyGrounded || withinCoyote || Valid_Jump_Pos();
+				// Also verify overhead clearance before launching a ballistic jump
+				Cylinder headProbe(player.basePosition() + Vec3f(0.f, -14.f, 0.f),
+				                   player.physics.cyl.radius * 0.85f, player.physics.cyl.height);
+				const bool headClear = CheckAnythingInCylinder(headProbe, entities.player(),
+				                                               CFLAG_PLAYER | CFLAG_JUST_TEST) >= -8.f;
+				
+				if(standClear && canJumpHere && headClear) {
+					s_remasterJump.hasJumpPress = false;
+					s_remasterJump.coyoteConsumed = true;
+					s_remasterJump.lastTakeoffTime = gameNow;
+					s_remasterJump.activeBallisticJump = true;
+					s_remasterJump.jumpElapsedMs = 0.f;
+					s_remasterJump.jumpStartY = player.pos.y;
+					REQUEST_JUMP = 0;
+					
+					spawnAudibleSound(player.pos, *entities.player());
+					ARX_SPEECH_AddSpeech(*entities.player(), "player_jump", ANIM_TALK_NEUTRAL, ARX_SPEECH_FLAG_NOTEXT);
+					
+					player.onfirmground = false;
+					TRUE_FIRM_GROUND = 0;
+					LAST_FIRM_GROUND = 0;
+					LAST_ON_PLATFORM = 0;
+					player.climbing = false;
+					player.falling = false;
+					FALLING_TIME = 1;
+					Falling_Height = player.pos.y;
+					player.jumpstarttime = g_platformTime.frameStart();
+					player.jumplastposition = 0.f;
+					player.jumpphase = JumpAscending;
+					
+					const bool moveFwd = (player.m_currentMovement & PLAYER_MOVE_WALK_FORWARD) != 0;
+					const bool moveBack = (player.m_currentMovement & PLAYER_MOVE_WALK_BACKWARD) != 0 && !moveFwd;
+					const bool moveSlow = (player.m_currentMovement & (PLAYER_MOVE_STEALTH | PLAYER_CROUCH)) != 0;
+					const float maxAirSpd = npc_physics::computeMaxAirSpeed(moveFwd, moveBack, moveSlow);
+					const Vec3f takeoffXZ = npc_physics::computeTakeoffHorizontalVelocity(
+						player.physics.velocity, s_remasterJump.frameWishDirXZ, maxAirSpd);
+					player.physics.velocity.x = takeoffXZ.x;
+					player.physics.velocity.z = takeoffXZ.z;
+					player.physics.velocity.y = npc_physics::jumpInitialVelocityY();
+					s_remasterJump.lastAirborneVy = player.physics.velocity.y;
+					notifyPlayerCameraLanding(-0.22f);
+				}
+			}
+		} else if(REQUEST_JUMP != 0) {
 			if((player.m_currentMovement & PLAYER_CROUCH)
 			   || player.physics.cyl.height > player.baseHeight()) {
 				float old = player.physics.cyl.height;
@@ -1910,18 +2131,39 @@ static void PlayerMovementIterate(float DeltaTime) {
 		
 		if(player.jumpphase != NotJumping && player.levitate) {
 			player.jumpphase = NotJumping;
+			s_remasterJump.activeBallisticJump = false;
 			player.falling = false;
 			Falling_Height = player.pos.y;
 			FALLING_TIME = 0;
 		}
 		
+		if(!TRUE_FIRM_GROUND) {
+			s_remasterJump.lastAirborneVy = player.physics.velocity.y;
+		}
+		
 		if(!LAST_FIRM_GROUND && TRUE_FIRM_GROUND) {
-			player.jumpphase = NotJumping;
-			if(FALLING_TIME > 0 && player.falling) {
-				player.physics.velocity.x = 0.f;
-				player.physics.velocity.z = 0.f;
-				player.physics.forces.x = 0.f;
-				player.physics.forces.z = 0.f;
+			const bool wasRemasterAirborne = config.input.remasterPhysics
+			                                 && (s_remasterJump.activeBallisticJump || player.jumpphase != NotJumping || player.falling);
+			const float landingVy = std::max(0.f, s_remasterJump.lastAirborneVy);
+			s_remasterJump.activeBallisticJump = false;
+			s_remasterJump.lastAirborneVy = 0.f;
+			if(wasRemasterAirborne) {
+				LAST_JUMP_ENDTIME = g_platformTime.frameStart();
+				if(landingVy > 0.22f) {
+					notifyPlayerCameraLanding(landingVy);
+				}
+				if(landingVy > 0.45f) {
+					ARX_PLAYER_MakeStepNoise();
+				}
+			}
+			player.jumpphase = wasRemasterAirborne ? JumpEnd : NotJumping;
+			if(FALLING_TIME > 0 && (player.falling || wasRemasterAirborne)) {
+				if(!config.input.remasterPhysics) {
+					player.physics.velocity.x = 0.f;
+					player.physics.velocity.z = 0.f;
+					player.physics.forces.x = 0.f;
+					player.physics.forces.z = 0.f;
+				}
 				player.falling = false;
 				float fh = player.pos.y - Falling_Height;
 				if(fh > 400.f) {
@@ -1943,10 +2185,19 @@ static void PlayerMovementIterate(float DeltaTime) {
 		}
 		
 		// Apply player impulse force
+		const bool remasterAirborne = config.input.remasterPhysics
+		                              && !levitate
+		                              && !player.climbing
+		                              && (s_remasterJump.activeBallisticJump
+		                                  || (!player.onfirmground && (player.jumpphase == JumpAscending || player.jumpphase == JumpDescending)));
 		
 		float jump_mul = 1.f;
 		PlatformDuration diff = g_platformTime.frameStart() - LAST_JUMP_ENDTIME;
-		if(diff < 600ms) {
+		if(config.input.remasterPhysics) {
+			if(diff >= 0 && diff < 90ms) {
+				jump_mul = glm::mix(0.88f, 1.f, glm::clamp(toMsf(diff) / 90.f, 0.f, 1.f));
+			}
+		} else if(diff < 600ms) {
 			jump_mul = 0.5f;
 			if(diff >= 300ms) {
 				jump_mul += (toMsf(LAST_JUMP_ENDTIME - g_platformTime.frameStart()) + 300.f) * (1.f / 300);
@@ -1956,46 +2207,58 @@ static void PlayerMovementIterate(float DeltaTime) {
 			}
 		}
 		
-		Vec3f impulse = g_moveto - player.pos;
-		if(impulse != Vec3f(0.f)) {
-			
-			const AnimLayer & layer0 = entities.player()->animlayer[0];
-			float scale = 1.25f / 1000;
-			if(layer0.cur_anim) {
-				if(player.jumpphase != NotJumping) {
-					if(player.m_currentMovement & PLAYER_MOVE_WALK_BACKWARD) {
-						scale = 0.8f / 1000;
-					} else if(player.m_currentMovement & PLAYER_MOVE_WALK_FORWARD) {
-						scale = 7.9f / 1000;
-					} else if(player.m_currentMovement & PLAYER_MOVE_STRAFE_LEFT) {
-						scale = 2.6f / 1000;
-					} else if(player.m_currentMovement & PLAYER_MOVE_STRAFE_RIGHT) {
-						scale = 2.6f / 1000;
+		Vec3f impulse(0.f);
+		if(!remasterAirborne) {
+			impulse = config.input.remasterPhysics ? s_remasterJump.frameWishDirXZ : (g_moveto - player.pos);
+			if(impulse != Vec3f(0.f)) {
+				
+				const AnimLayer & layer0 = entities.player()->animlayer[0];
+				float scale = 1.25f / 1000;
+				if(layer0.cur_anim) {
+					if(!config.input.remasterPhysics && player.jumpphase != NotJumping) {
+						if(player.m_currentMovement & PLAYER_MOVE_WALK_BACKWARD) {
+							scale = 0.8f / 1000;
+						} else if(player.m_currentMovement & PLAYER_MOVE_WALK_FORWARD) {
+							scale = 7.9f / 1000;
+						} else if(player.m_currentMovement & PLAYER_MOVE_STRAFE_LEFT) {
+							scale = 2.6f / 1000;
+						} else if(player.m_currentMovement & PLAYER_MOVE_STRAFE_RIGHT) {
+							scale = 2.6f / 1000;
+						} else {
+							scale = 0.2f / 1000;
+						}
+					} else if(levitate && !player.climbing) {
+						scale = 0.875f / 1000;
 					} else {
-						scale = 0.2f / 1000;
+						Vec3f mv = GetAnimTotalTranslate(layer0.cur_anim, layer0.altidx_cur);
+						AnimationDuration time = layer0.cur_anim->anims[layer0.altidx_cur]->anim_time;
+						const float animMs = toMsf(time);
+						if(animMs > 1.f && glm::length(mv) > 0.1f) {
+							scale = glm::length(mv) / animMs * 0.0125f;
+						} else if(config.input.remasterPhysics) {
+							// Keep smooth ground response during short JumpEnd transition frames
+							scale = (player.m_currentMovement & (PLAYER_MOVE_STEALTH | PLAYER_CROUCH))
+							        ? (1.8f / 1000.f)
+							        : (3.4f / 1000.f);
+						}
 					}
-				} else if(levitate && !player.climbing) {
-					scale = 0.875f / 1000;
-				} else {
-					Vec3f mv = GetAnimTotalTranslate(layer0.cur_anim, layer0.altidx_cur);
-					AnimationDuration time = layer0.cur_anim->anims[layer0.altidx_cur]->anim_time;
-					scale = glm::length(mv) / toMsf(time) * 0.0125f;
 				}
+				
+				impulse *= scale / glm::length(impulse) * jump_mul;
 			}
-			
-			impulse *= scale / glm::length(impulse) * jump_mul;
 		}
 		
 		if(player.jumpphase != NotJumping) {
 			// No Vertical Interpolation
 			entities.player()->_npcdata->vvpos = -99999.f;
-			if(player.jumpphase == JumpAscending) {
+			if(!config.input.remasterPhysics && player.jumpphase == JumpAscending) {
 				g_moveto.y = player.pos.y;
 				player.physics.velocity.y = 0;
 			}
 		}
 		
 		if(player.climbing) {
+			s_remasterJump.activeBallisticJump = false;
 			player.physics.velocity.x = 0.f;
 			player.physics.velocity.y *= 0.5f;
 			player.physics.velocity.z = 0.f;
@@ -2013,38 +2276,65 @@ static void PlayerMovementIterate(float DeltaTime) {
 		
 		player.physics.forces += impulse;
 		
-		// Apply Gravity force if not LEVITATING or JUMPING
-		if(!levitate && player.jumpphase != JumpAscending && !LAST_ON_PLATFORM) {
-			player.physics.forces.y += (player.falling ? JUMP_GRAVITY : WORLD_GRAVITY) / TARGET_DT;
-			// Check for LAVA Damage !!!
-			float epcentery;
-			EERIEPOLY * ep = CheckInPoly(player.pos + Vec3f(0.f, 150.f, 0.f), &epcentery);
-			if(ep) {
-				if((ep->type & POLY_LAVA) && glm::abs(epcentery - (player.pos.y - player.baseHeight())) < 30) {
-					float mul = 1.f - (glm::abs(epcentery - (player.pos.y - player.baseHeight())) * (1.0f / 30));
-					const float LAVA_DAMAGE = 10.f;
-					float damages = LAVA_DAMAGE * g_framedelay * 0.01f * mul;
-					damages = ARX_SPELLS_ApplyFireProtection(entities.player(), damages);
-					damagePlayer(damages, DAMAGE_TYPE_FIRE, entities.player());
-					ARX_DAMAGES_DamagePlayerEquipment(damages);
-					Vec3f pos = player.basePosition();
-					ARX_PARTICLES_Spawn_Lava_Burn(pos, entities.player());
+		float remasterBallisticDeltaY = 0.f;
+		if(remasterAirborne) {
+			const bool moveFwd = (player.m_currentMovement & PLAYER_MOVE_WALK_FORWARD) != 0;
+			const bool moveBack = (player.m_currentMovement & PLAYER_MOVE_WALK_BACKWARD) != 0 && !moveFwd;
+			const bool moveSlow = (player.m_currentMovement & (PLAYER_MOVE_STEALTH | PLAYER_CROUCH)) != 0;
+			const float maxAirSpd = npc_physics::computeMaxAirSpeed(moveFwd, moveBack, moveSlow);
+			Vec3f airXZ(player.physics.velocity.x, 0.f, player.physics.velocity.z);
+			npc_physics::stepAirHorizontalVelocity(airXZ, s_remasterJump.frameWishDirXZ, maxAirSpd, DeltaTime);
+			player.physics.velocity.x = airXZ.x;
+			player.physics.velocity.z = airXZ.z;
+			
+			npc_physics::stepBallisticJumpY(remasterBallisticDeltaY, player.physics.velocity.y,
+			                                s_remasterJump.frameHoldingJump, s_remasterJump.jumpElapsedMs, DeltaTime);
+			player.jumplastposition = glm::clamp(
+				(s_remasterJump.jumpStartY - (player.pos.y + remasterBallisticDeltaY)) / npc_physics::kJumpApexHeight,
+				0.f, 1.f);
+			if(player.jumpphase == JumpAscending && player.physics.velocity.y >= 0.f) {
+				player.jumpphase = JumpDescending;
+				ARX_PLAYER_StartFall();
+			}
+		}
+		
+		// Check for LAVA Damage & apply legacy gravity when not in remaster ballistic parabola
+		if(!levitate && !LAST_ON_PLATFORM) {
+			if(!remasterAirborne && player.jumpphase != JumpAscending) {
+				player.physics.forces.y += (player.falling ? JUMP_GRAVITY : WORLD_GRAVITY) / TARGET_DT;
+			}
+			if(player.jumpphase != JumpAscending || remasterAirborne) {
+				float epcentery;
+				EERIEPOLY * ep = CheckInPoly(player.pos + Vec3f(0.f, 150.f, 0.f), &epcentery);
+				if(ep) {
+					if((ep->type & POLY_LAVA) && glm::abs(epcentery - (player.pos.y - player.baseHeight())) < 30) {
+						float mul = 1.f - (glm::abs(epcentery - (player.pos.y - player.baseHeight())) * (1.0f / 30));
+						const float LAVA_DAMAGE = 10.f;
+						float damages = LAVA_DAMAGE * DeltaTime * 0.01f * mul;
+						damages = ARX_SPELLS_ApplyFireProtection(entities.player(), damages);
+						damagePlayer(damages, DAMAGE_TYPE_FIRE, entities.player());
+						ARX_DAMAGES_DamagePlayerEquipment(damages);
+						Vec3f pos = player.basePosition();
+						ARX_PARTICLES_Spawn_Lava_Burn(pos, entities.player());
+					}
 				}
 			}
 		}
 		
-		// Apply velocity damping (natural velocity attenuation, stands for friction)
-		float dampen = 1.f - (0.009f * DeltaTime);
-		if(dampen < 0.001f) {
-			dampen = 0.f;
-		}
-		player.physics.velocity.x *= dampen;
-		player.physics.velocity.z *= dampen;
-		if(glm::abs(player.physics.velocity.x) < 0.001f) {
-			player.physics.velocity.x = 0;
-		}
-		if(glm::abs(player.physics.velocity.z) < 0.001f) {
-			player.physics.velocity.z = 0;
+		// Apply velocity damping (ground friction only; remaster air drag is handled inside stepAirHorizontalVelocity)
+		if(!remasterAirborne) {
+			float dampen = 1.f - (0.009f * DeltaTime);
+			if(dampen < 0.001f) {
+				dampen = 0.f;
+			}
+			player.physics.velocity.x *= dampen;
+			player.physics.velocity.z *= dampen;
+			if(glm::abs(player.physics.velocity.x) < 0.001f) {
+				player.physics.velocity.x = 0;
+			}
+			if(glm::abs(player.physics.velocity.z) < 0.001f) {
+				player.physics.velocity.z = 0;
+			}
 		}
 		
 		// Apply attraction
@@ -2072,14 +2362,19 @@ static void PlayerMovementIterate(float DeltaTime) {
 		}
 		
 		// Removes y velocity if on firm ground...
-		if(player.onfirmground && !player.climbing) {
+		if(player.onfirmground && !player.climbing && !(remasterAirborne && player.jumpphase == JumpAscending)) {
 			player.physics.velocity.y = 0.f;
 		}
 		
 		float posy;
 		EERIEPOLY * ep = CheckInPoly(player.pos, &posy);
+		if(ep == nullptr && remasterAirborne) {
+			ep = CheckInPoly(player.basePosition(), &posy);
+		}
 		if(ep == nullptr) {
-			player.physics.velocity.y = 0;
+			if(!remasterAirborne) {
+				player.physics.velocity.y = 0;
+			}
 		} else if(!player.climbing && player.pos.y >= posy) {
 			player.physics.velocity.y = 0;
 		}
@@ -2102,9 +2397,12 @@ static void PlayerMovementIterate(float DeltaTime) {
 		player.physics.cyl.origin = player.basePosition();
 		player.physics.startpos = player.physics.cyl.origin;
 		player.physics.targetpos = player.physics.startpos + player.physics.velocity * DeltaTime;
+		if(remasterAirborne) {
+			player.physics.targetpos.y = player.physics.startpos.y + remasterBallisticDeltaY;
+		}
 		
-		// Jump impulse
-		if(player.jumpphase == JumpAscending) {
+		// Legacy 200ms linear elevator jump (only when remasterPhysics is disabled)
+		if(!config.input.remasterPhysics && player.jumpphase == JumpAscending) {
 			
 			if(player.jumplastposition == -1.f) {
 				player.jumplastposition = 0;
@@ -2131,6 +2429,66 @@ static void PlayerMovementIterate(float DeltaTime) {
 			if(!COLLIDED_CLIMB_POLY) {
 				player.climbing = false;
 			}
+		} else if(remasterAirborne) {
+			// Decoupled Y + XZ mid-air collision: walls slide smoothly without killing parabolic vertical arc,
+			// ceilings bonk cleanly into descent, and crate/ledge lips <= 52 units step up smoothly.
+			const Vec3f desiredXZ(player.physics.velocity.x * DeltaTime, 0.f, player.physics.velocity.z * DeltaTime);
+			const float desiredDy = remasterBallisticDeltaY;
+			
+			// 1. Vertical parabolic move
+			bool movedY = true;
+			if(std::abs(desiredDy) > 1e-4f) {
+				const float prevY = player.physics.cyl.origin.y;
+				player.physics.startpos = player.physics.cyl.origin;
+				player.physics.targetpos = Vec3f(player.physics.startpos.x,
+				                                 player.physics.startpos.y + desiredDy,
+				                                 player.physics.startpos.z);
+				movedY = ARX_COLLISION_Move_Cylinder(&player.physics, entities.player(), PLAYER_CYLINDER_STEP,
+				                                     levitate | CFLAG_EASY_SLIDING | CFLAG_PLAYER);
+				const float actualDy = player.physics.cyl.origin.y - prevY;
+				if(desiredDy < -0.05f && (!movedY || actualDy > desiredDy * 0.35f)) {
+					// Ceiling bonk: immediately release upward velocity instead of sticking to ceiling
+					player.physics.velocity.y = std::max(player.physics.velocity.y, 0.f);
+					if(player.jumpphase == JumpAscending) {
+						player.jumpphase = JumpDescending;
+						ARX_PLAYER_StartFall();
+					}
+				}
+			}
+			
+			// 2. Horizontal XZ move + wall sliding + safe ledge-lip step-up (<= 52 units)
+			bool movedXZ = true;
+			const float desiredXZLen = std::sqrt(desiredXZ.x * desiredXZ.x + desiredXZ.z * desiredXZ.z);
+			if(desiredXZLen > 1e-4f) {
+				const Vec3f prevOrigin = player.physics.cyl.origin;
+				const float savedVy = player.physics.velocity.y;
+				player.physics.startpos = prevOrigin;
+				player.physics.targetpos = prevOrigin + desiredXZ;
+				movedXZ = ARX_COLLISION_Move_Cylinder(&player.physics, entities.player(), PLAYER_CYLINDER_STEP,
+				                                      levitate | CFLAG_EASY_SLIDING | CFLAG_PLAYER);
+				player.physics.velocity.y = savedVy;
+				
+				const Vec3f actualXZ(player.physics.cyl.origin.x - prevOrigin.x, 0.f,
+				                     player.physics.cyl.origin.z - prevOrigin.z);
+				const float actualXZLen = std::sqrt(actualXZ.x * actualXZ.x + actualXZ.z * actualXZ.z);
+				
+				if(actualXZLen < desiredXZLen * 0.50f) {
+					if(!tryRemasterAirLedgeStepUp(desiredXZ)) {
+						const Vec3f slidVel = npc_physics::projectHorizontalWallSlideVelocity(
+							Vec3f(player.physics.velocity.x, 0.f, player.physics.velocity.z), actualXZ, DeltaTime);
+						player.physics.velocity.x = slidVel.x;
+						player.physics.velocity.z = slidVel.z;
+					}
+				} else {
+					const Vec3f slidVel = npc_physics::projectHorizontalWallSlideVelocity(
+						Vec3f(player.physics.velocity.x, 0.f, player.physics.velocity.z), actualXZ, DeltaTime);
+					player.physics.velocity.x = slidVel.x;
+					player.physics.velocity.z = slidVel.z;
+				}
+			}
+			
+			test = movedY && movedXZ;
+			entities.player()->_npcdata->vvpos = -99999.f;
 		} else {
 			test = ARX_COLLISION_Move_Cylinder(&player.physics, entities.player(), PLAYER_CYLINDER_STEP,
 			                                   levitate | CFLAG_EASY_SLIDING | CFLAG_PLAYER);
@@ -2249,6 +2607,34 @@ void ARX_PLAYER_Manage_Movement() {
 	const float MAX_FRAME_TIME = 200.f;
 
 	static float StoredTime = 0;
+
+	if(config.input.remasterPhysics) {
+		StoredTime = 0.f;
+		const Vec3f rawWish(g_moveto.x - player.pos.x, 0.f, g_moveto.z - player.pos.z);
+		const float wishLen2 = rawWish.x * rawWish.x + rawWish.z * rawWish.z;
+		s_remasterJump.frameWishDirXZ = (wishLen2 > 1e-6f) ? (rawWish * (1.f / std::sqrt(wishLen2))) : Vec3f(0.f);
+		s_remasterJump.frameHoldingJump = GInput && GInput->actionPressed(CONTROLS_CUST_JUMP);
+		
+		// Use pause-safe game frame duration with uniform <= 8 ms substeps (eliminating 0-2-1-0 frame skipping)
+		const float gameFrameMs = std::min(toMsf(g_gameTime.lastFrameDuration()), MAX_FRAME_TIME);
+		const float totalDt = gameFrameMs * speedfactor;
+		if(totalDt > 0.f) {
+			const Vec3f prevFeet = player.basePosition();
+			const bool subStepNeeded = (player.jumpphase != NotJumping || player.falling || s_remasterJump.hasJumpPress);
+			const int steps = subStepNeeded ? std::max(1, int(std::ceil(totalDt / 8.0f))) : 1;
+			const float stepDt = totalDt / float(steps);
+			for(int i = 0; i < steps; i++) {
+				PlayerMovementIterate(stepDt);
+			}
+			// Physically kick/nudge movable floor props (stools, mugs, rocks) when walking/running (silent in stealth)
+			if(USE_PLAYERCOLLISIONS && !(player.m_currentMovement & PLAYER_MOVE_STEALTH) && entities.player()) {
+				const Vec3f newFeet = player.basePosition();
+				const Vec3f realizedVelMs((newFeet.x - prevFeet.x) / totalDt, 0.f, (newFeet.z - prevFeet.z) / totalDt);
+				updateFootPropInteractions(*entities.player(), newFeet, realizedVelMs, player.physics.cyl.radius);
+			}
+		}
+		return;
+	}
 
 	float DeltaTime = std::min(toMsf(g_platformTime.lastFrameDuration()), MAX_FRAME_TIME);
 	DeltaTime = StoredTime + DeltaTime * speedfactor;
@@ -2551,6 +2937,7 @@ void ARX_GAME_Reset() {
 	player.jumplastposition = 0;
 	player.jumpstarttime = 0;
 	player.jumpphase = NotJumping;
+	resetPlayerJumpRemasterState();
 	entities.player()->inzone = nullptr;
 
 	RemoveQuakeFX();

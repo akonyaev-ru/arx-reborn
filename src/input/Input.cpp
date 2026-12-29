@@ -549,13 +549,13 @@ void Input::update(float time) {
 		mouseInWindow = false;
 	}
 	
-	int relX, relY;
-	backend->getRelativeMouseCoords(relX, relY, iWheelDir);
+	float relX = 0.f, relY = 0.f;
+	backend->getRelativeMouseCoordsFloat(relX, relY, iWheelDir);
 	
 	if(m_mouseMode == Mouse::Relative) {
 		
 		if(m_useRawMouseInput) {
-			m_mouseMovement = Vec2f(relX * 2, relY * 2);
+			m_mouseMovement = Vec2f(relX * 2.f, relY * 2.f);
 		} else {
 			m_mouseMovement = Vec2f(newMousePosition - m_lastMousePosition);
 			if(newMousePosition != m_lastMousePosition) {
@@ -581,7 +581,9 @@ void Input::update(float time) {
 			m_mouseMovement.y *= -1.f;
 		}
 		
-		if(!mouseInWindow) {
+		// In SDL3 native relative mouse mode (m_useRawMouseInput), macOS locks cursor deltas directly;
+		// calling SDL_WarpMouseInWindow triggers CGEventSource 250ms hardware delta suppression.
+		if(!mouseInWindow && !m_useRawMouseInput) {
 			LogWarning << "Cursor escaped the window while in relative input mode";
 			centerMouse();
 		}

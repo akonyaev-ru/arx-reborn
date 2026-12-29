@@ -52,6 +52,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 
 #include "game/Entity.h"
 #include "game/GameTypes.h"
+#include "game/npc/NpcPhysics.h"
 #include "math/Types.h"
 #include "math/Quantizer.h"
 #include "util/Flags.h"
@@ -221,6 +222,8 @@ struct IO_NPCDATA {
 	
 	GameInstant m_magicalDamageTime;
 	math::Quantizer m_magicalDamageQuantizer;
+	
+	NpcRuntimePhysics runtimePhysics;
 	
 };
 

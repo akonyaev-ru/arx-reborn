@@ -291,6 +291,7 @@ void ARX_NPC_Revive(Entity * io, bool init) {
 	
 	if(io->ioflags & IO_NPC) {
 		io->_npcdata->cuts = 0;
+		resetNpcRuntimePhysics(*io);
 	}
 	
 }
@@ -497,8 +498,7 @@ static long AnchorData_GetNearest_2(float beta, const Vec3f & pos, const Cylinde
 
 	Vec3f posi = pos;
 	posi.x += vect.x * 50.f;
-	// XXX should this really be vect.x ? copy-paste error ?
-	posi.z += vect.x * 50.f;
+	posi.z += vect.z * 50.f;
 	
 	return AnchorData_GetNearest(posi, cyl);
 }
@@ -927,6 +927,9 @@ void ARX_PHYSICS_Apply() {
 		}
 		
 		if(IsDeadNPC(*io)) {
+			io->ioflags |= IO_NO_COLLISIONS;
+			updateDeadNpcMomentum(*io, g_framedelay);
+			updateNpcRuntimePhysics(*io, g_framedelay);
 			continue;
 		}
 		
@@ -947,6 +950,7 @@ void ARX_PHYSICS_Apply() {
 					else
 						FaceTarget2(io);
 				}
+				updateNpcRuntimePhysics(*io, g_framedelay);
 			}
 			continue;
 		}
@@ -979,6 +983,7 @@ void ARX_PHYSICS_Apply() {
 			}
 
 			ManageNPCMovement(io);
+			updateNpcRuntimePhysics(*io, g_framedelay);
 			CheckNPC(*io);
 
 			if(CURRENT_DETECT == i)
@@ -1115,6 +1120,7 @@ void StareAtTarget(Entity * io) {
 
 	io->_npcdata->ex_rotate->group_rotate[0].setYaw(groupRotation[0]);
 	io->_npcdata->ex_rotate->group_rotate[1].setYaw(groupRotation[1]);
+	updateNpcStarePitch(*io, g_framedelay);
 	
 }
 
@@ -1370,18 +1376,24 @@ static bool TryIOAnimMove(Entity * io, long animnum) {
 	return (res && glm::abs(phys.cyl.origin.y - io->pos.y) < 20.f);
 }
 
-static void TryAndCheckAnim(Entity * io, long animnum, long layerIndex) {
+static bool TryAndCheckAnim(Entity * io, long animnum, long layerIndex, bool finishCurrentBeforeChange = false) {
 	
 	if(!io) {
-		return;
+		return false;
 	}
 	
 	const AnimLayer & layer = io->animlayer[layerIndex];
 	if(layer.cur_anim != io->anims[animnum] && layer.cur_anim) {
 		if(TryIOAnimMove(io, animnum)) {
+			if(finishCurrentBeforeChange) {
+				AcquireLastAnim(io);
+				FinishAnim(io, layer.cur_anim);
+			}
 			changeAnimation(io, layerIndex, AnimationNumber(animnum));
+			return true;
 		}
 	}
+	return false;
 }
 
 // Define Time of Strike Damage
@@ -1392,7 +1404,6 @@ static const float STRIKE_DISTANCE = 220.f;
 //! Main animations management
 static void ARX_NPC_Manage_Anims(Entity * io, float TOLERANCE) {
 	
-	const AnimLayer & layer0 = io->animlayer[0];
 	AnimLayer & layer1 = io->animlayer[1];
 	
 	float tdist = std::numeric_limits<float>::max();
@@ -1430,29 +1441,26 @@ static void ARX_NPC_Manage_Anims(Entity * io, float TOLERANCE) {
 	          && Random::getf() > 0.85f && isCurrentAnimation(io, 0, ANIM_FIGHT_WAIT) ) {
 		// Evade while (not) casting
 		
-		AcquireLastAnim(io);
-		FinishAnim(io, layer0.cur_anim);
 		float r = (tdist < square(340)) ? 0.f : Random::getf();
 		if(r < 0.33f) {
-			TryAndCheckAnim(io, ANIM_FIGHT_WALK_BACKWARD, 0);
+			TryAndCheckAnim(io, ANIM_FIGHT_WALK_BACKWARD, 0, true);
 		} else if(r < 0.66f) {
-			TryAndCheckAnim(io, ANIM_FIGHT_STRAFE_LEFT, 0);
+			TryAndCheckAnim(io, ANIM_FIGHT_STRAFE_LEFT, 0, true);
 		} else {
-			TryAndCheckAnim(io, ANIM_FIGHT_STRAFE_RIGHT, 0);
+			TryAndCheckAnim(io, ANIM_FIGHT_STRAFE_RIGHT, 0, true);
 		}
 		
 	}
 	
-	if(IsPlayerStriking() && isCurrentAnimation(io, 0, ANIM_FIGHT_WAIT)) {
-		AcquireLastAnim(io);
-		FinishAnim(io, layer0.cur_anim);
+	if(isCurrentAnimation(io, 0, ANIM_FIGHT_WAIT)
+	   && (isRemasterPhysicsEnabled() ? canNpcTacticallyDodge(*io) : IsPlayerStriking())) {
 		float r = Random::getf();
 		if(r < 0.2f) {
-			TryAndCheckAnim(io, ANIM_FIGHT_WALK_BACKWARD, 0);
+			TryAndCheckAnim(io, ANIM_FIGHT_WALK_BACKWARD, 0, true);
 		} else if(r < 0.6f) {
-			TryAndCheckAnim(io, ANIM_FIGHT_STRAFE_LEFT, 0);
+			TryAndCheckAnim(io, ANIM_FIGHT_STRAFE_LEFT, 0, true);
 		} else {
-			TryAndCheckAnim(io, ANIM_FIGHT_STRAFE_RIGHT, 0);
+			TryAndCheckAnim(io, ANIM_FIGHT_STRAFE_RIGHT, 0, true);
 		}
 	}
 	
@@ -1784,44 +1792,58 @@ static void ManageNPCMovement_End(Entity * io) {
 	}
 	
 	// look around if finished fleeing or being looking around !
+	const float exRotateDecay = std::exp(-8.f * glm::clamp(g_framedelay * 0.001f, 0.f, 0.1f));
+	auto decayExtraRotations = [&](EERIE_EXTRA_ROTATE & extraRotation) {
+		for(Anglef & rotation : extraRotation.group_rotate) {
+			rotation.setPitch(rotation.getPitch() * exRotateDecay);
+			rotation.setYaw(rotation.getYaw() * exRotateDecay);
+			rotation.setRoll(rotation.getRoll() * exRotateDecay);
+			if(glm::abs(rotation.getPitch()) < 0.01f) rotation.setPitch(0.f);
+			if(glm::abs(rotation.getYaw()) < 0.01f) rotation.setYaw(0.f);
+			if(glm::abs(rotation.getRoll()) < 0.01f) rotation.setRoll(0.f);
+		}
+	};
+	
 	if((io->_npcdata->behavior & BEHAVIOUR_LOOK_AROUND) && fartherThan(io->pos, io->target, 150.f)) {
 		
 		if(!io->_npcdata->ex_rotate) {
 			ARX_NPC_CreateExRotateData(io);
 		} else { // already created
 			EERIE_EXTRA_ROTATE * extraRotation = io->_npcdata->ex_rotate;
+			const bool canIdleScan = isRemasterPhysicsEnabled()
+				&& (layer0.cur_anim == alist[ANIM_WAIT] || layer0.cur_anim == nullptr)
+				&& !(layer0.flags & EA_FORCEPLAY)
+				&& glm::abs(io->_npcdata->runtimePhysics.ambientYaw) < 1.f;
 			
-			if((layer0.cur_anim == alist[ANIM_WAIT] || layer0.cur_anim == alist[ANIM_WALK]
-			    || layer0.cur_anim == alist[ANIM_WALK_SNEAK] || layer0.cur_anim == alist[ANIM_FIGHT_WALK_FORWARD]
-			    || layer0.cur_anim == alist[ANIM_RUN])
-			   || layer0.cur_anim != nullptr /* TODO check this */) {
+			if(!canIdleScan) {
 				
 				io->_npcdata->look_around_inc = 0.f;
-				
-				for(Anglef & rotation : extraRotation->group_rotate) {
-					rotation.setYaw(rotation.getYaw() - rotation.getYaw() * (1.0f / 3));
-					if(glm::abs(rotation.getYaw()) < 0.01f) {
-						rotation.setYaw(0.f);
-					}
-				}
+				decayExtraRotations(*extraRotation);
 				
 			} else {
 				
 				if(io->_npcdata->look_around_inc == 0.f) {
-					io->_npcdata->look_around_inc = Random::getf(-0.04f, 0.04f);
+					io->_npcdata->look_around_inc = Random::getf(-0.014f, 0.014f);
+					if(glm::abs(io->_npcdata->look_around_inc) < 0.006f) {
+						io->_npcdata->look_around_inc = (io->_npcdata->look_around_inc >= 0.f) ? 0.009f : -0.009f;
+					}
 				}
 				
-				for(size_t n = 0; n < extraRotation->group_rotate.size(); n++) {
+				// Rotate ONLY head (0) and neck (1) gently — never twist chest/belt cumulatively
+				for(size_t n = 0; n < 2 && n < extraRotation->group_rotate.size(); n++) {
+					if(!extraRotation->group_number[n]) {
+						continue;
+					}
 					Anglef & rotation = extraRotation->group_rotate[n];
-					float t = 1.5f - float(n) * 0.2f;
+					float t = (n == 0) ? 1.0f : 0.45f;
 					rotation.setYaw(rotation.getYaw() + io->_npcdata->look_around_inc * g_framedelay * t);
 				}
 				
-				if(extraRotation->group_rotate[0].getYaw() > 30) {
+				if(extraRotation->group_rotate[0].getYaw() > 16.f && io->_npcdata->look_around_inc > 0.f) {
 					io->_npcdata->look_around_inc = -io->_npcdata->look_around_inc;
 				}
 				
-				if(extraRotation->group_rotate[0].getYaw() < -30) {
+				if(extraRotation->group_rotate[0].getYaw() < -16.f && io->_npcdata->look_around_inc < 0.f) {
 					io->_npcdata->look_around_inc = -io->_npcdata->look_around_inc;
 				}
 				
@@ -1832,12 +1854,7 @@ static void ManageNPCMovement_End(Entity * io) {
 	} else if(!(io->_npcdata->behavior & BEHAVIOUR_STARE_AT) && io->_npcdata->ex_rotate) {
 		
 		io->_npcdata->look_around_inc = 0.f;
-		for(Anglef & rotation : io->_npcdata->ex_rotate->group_rotate) {
-			rotation.setYaw(rotation.getYaw() - rotation.getYaw() * (1.0f / 3));
-			if(glm::abs(rotation.getYaw()) < 0.01f) {
-				rotation.setYaw(0.f);
-			}
-		}
+		decayExtraRotations(*io->_npcdata->ex_rotate);
 		
 	}
 
@@ -2035,8 +2052,29 @@ static void ManageNPCMovement_End(Entity * io) {
 	
 	Vec3f ForcedMove(0.f);
 	if(io->forcedmove != Vec3f(0.f)) {
-		float dd = std::min(1.f, g_framedelay * (1.0f / 6) / glm::length(io->forcedmove));
-		ForcedMove = io->forcedmove * dd;
+		if(isRemasterPhysicsEnabled()) {
+			if(!canPhysicallyDisplaceNpc(*io)) {
+				io->forcedmove = Vec3f(0.f);
+			} else {
+				const float dtSec = glm::clamp(g_framedelay * 0.001f, 0.f, 0.05f);
+				const float fmLen2 = glm::dot(io->forcedmove, io->forcedmove);
+				if(fmLen2 < 0.04f) {
+					ForcedMove = io->forcedmove;
+				} else {
+					const float alpha = 1.f - std::exp(-12.5f * dtSec);
+					ForcedMove = io->forcedmove * alpha;
+				}
+				EERIEPOLY * destPoly = CheckInPoly(io->pos + Vec3f(ForcedMove.x, -45.f, ForcedMove.z));
+				EERIEPOLY * curPoly = CheckInPoly(io->pos + Vec3f(0.f, -45.f, 0.f));
+				if(!destPoly || ((destPoly->type & POLY_LAVA) && !(curPoly && (curPoly->type & POLY_LAVA)))) {
+					ForcedMove = Vec3f(0.f);
+					io->forcedmove = Vec3f(0.f);
+				}
+			}
+		} else {
+			float dd = std::min(1.f, g_framedelay * (1.0f / 6) / glm::length(io->forcedmove));
+			ForcedMove = io->forcedmove * dd;
+		}
 	}
 
 	// Sets Target position to desired position...

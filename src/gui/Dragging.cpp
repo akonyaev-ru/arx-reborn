@@ -19,6 +19,7 @@
 
 #include "gui/Dragging.h"
 
+#include "core/Config.h"
 #include "core/Core.h"
 #include "game/Camera.h"
 #include "game/Entity.h"
@@ -339,6 +340,9 @@ void updateDraggedEntity() {
 		entity->pos = start;
 		EERIE_PHYSICS_BOX_Launch(entity->obj, entity->pos, entity->angle, direction);
 		ARX_SOUND_PlaySFX(g_snd.WHOOSH, &entity->pos);
+		if(config.input.remasterPhysics) {
+			notifyPlayerCameraLanding(0.24f);
+		}
 		
 	} else if(glm::abs(result.offsetY) > threshold) {
 		

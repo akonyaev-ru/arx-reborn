@@ -52,12 +52,14 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include <boost/range/adaptor/strided.hpp>
 
 #include "ai/Anchors.h"
+#include "core/Config.h"
 #include "core/GameTime.h"
 #include "core/Core.h"
 #include "game/Damage.h"
 #include "game/EntityManager.h"
 #include "game/NPC.h"
 #include "game/Player.h"
+#include "game/npc/NpcPhysics.h"
 #include "graphics/Math.h"
 #include "platform/profiler/Profiler.h"
 #include "scene/Interactive.h"
@@ -466,6 +468,8 @@ static void handleNpcCollision(Entity & source, Entity & target) {
 	if(target.damager_damages > 0) {
 		damageCharacter(source, target.damager_damages, target, nullptr, target.damager_type, &source.pos);
 	}
+	
+	applyNpcCrowdSeparation(source, target);
 	
 	// TODO should this be source.index()?
 	if(target.targetinfo == target.index()) {
@@ -1200,7 +1204,7 @@ bool ARX_COLLISION_Move_Cylinder(IO_PHYSICS * ip, Entity * io, float MOVE_CYLIND
 				ANGLESTEPP = 10.f;
 				maxRANGLE = 70;
 			} else {
-				ANGLESTEPP = 30.f;
+				ANGLESTEPP = config.input.remasterPhysics ? 15.f : 30.f;
 			}
 			
 			float rangle = ANGLESTEPP;
@@ -1259,8 +1263,13 @@ bool ARX_COLLISION_Move_Cylinder(IO_PHYSICS * ip, Entity * io, float MOVE_CYLIND
 				ip->cyl.origin = rpos;
 				distance -= curmovedist;
 			} else {
-				// Stopped
-				ip->velocity = Vec3f(0.f);
+				// Stopped: in remaster air physics, never kill vertical parabolic velocity on horizontal wall impact
+				if(config.input.remasterPhysics && (flags & CFLAG_PLAYER) && player.jumpphase != NotJumping) {
+					ip->velocity.x = 0.f;
+					ip->velocity.z = 0.f;
+				} else {
+					ip->velocity = Vec3f(0.f);
+				}
 				MOVING_CYLINDER = 0;
 				return false;
 			}

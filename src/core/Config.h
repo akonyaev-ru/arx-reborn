@@ -216,6 +216,7 @@ public:
 		bool borderTurning;
 		bool useAltRuneRecognition;
 		bool improvedBowAim;
+		bool remasterPhysics;
 		QuickLevelTransition quickLevelTransition;
 		bool allowConsole;
 		

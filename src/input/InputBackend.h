@@ -42,6 +42,12 @@ public:
 	virtual bool getAbsoluteMouseCoords(int & absX, int & absY) const = 0;
 	virtual void setAbsoluteMouseCoords(int absX, int absY) = 0;
 	virtual void getRelativeMouseCoords(int & relX, int & relY, int & wheelDir) const = 0;
+	virtual void getRelativeMouseCoordsFloat(float & relX, float & relY, int & wheelDir) const {
+		int rx = 0, ry = 0;
+		getRelativeMouseCoords(rx, ry, wheelDir);
+		relX = float(rx);
+		relY = float(ry);
+	}
 	virtual void getMouseButtonClickCount(int buttonId, int & _iNumClick, int & _iNumUnClick) const = 0;
 	
 	// Keyboard

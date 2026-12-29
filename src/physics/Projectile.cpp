@@ -47,6 +47,7 @@
 #include "graphics/effects/Trail.h"
 
 #include "physics/Collisions.h"
+#include "game/npc/NpcPhysics.h"
 
 #include "platform/Platform.h"
 
@@ -419,6 +420,7 @@ static void ARX_THROWN_OBJECT_ManageProjectile(Projectile & projectile, ShortGam
 							ARX_PARTICLES_Spawn_Blood2(original_pos, damages, color, &target);
 							
 							ARX_PARTICLES_Spawn_Blood2(pos, damages, color, &target);
+							applyNpcHitImpulse(target, projectile.vector, &pos, damages, false);
 							damageNpc(target, damages, entities.get(projectile.source), nullptr, DAMAGE_TYPE_METAL, &pos);
 							
 							if(Random::getf(0.f, 100.f) > target._npcdata->resist_poison) {
@@ -428,6 +430,7 @@ static void ARX_THROWN_OBJECT_ManageProjectile(Projectile & projectile, ShortGam
 							CheckExp(projectile);
 							
 						} else {
+							applyNpcHitImpulse(target, projectile.vector, &v0, 10.f, true);
 							spawnAudibleSound(v0, *entities.player());
 							ParticleSparkSpawn(v0, 14);
 						}

@@ -63,6 +63,8 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "game/NPC.h"
 #include "game/EntityManager.h"
 #include "game/magic/spells/SpellsLvl06.h"
+#include "game/npc/NpcPhysics.h"
+#include "game/npc/NpcPhysicsMath.h"
 
 #include "physics/Collisions.h"
 
@@ -419,7 +421,16 @@ static Material polyTypeToCollisionMaterial(const EERIEPOLY & ep) {
 	return MATERIAL_STONE;
 }
 
-static bool ARX_INTERACTIVE_CheckFULLCollision(const PHYSICS_BOX_DATA & pbox, Entity & source) {
+static bool ARX_INTERACTIVE_CheckFULLCollision(const PHYSICS_BOX_DATA & pbox, Entity & source,
+                                               Entity ** outHitNpc = nullptr, Vec3f * outHitPos = nullptr,
+                                               const Vec3f * oldpos = nullptr) {
+	
+	if(outHitNpc) {
+		*outHitNpc = nullptr;
+	}
+	
+	const bool remaster = isRemasterPhysicsEnabled();
+	const float speed2 = glm::dot(pbox.vert[0].velocity, pbox.vert[0].velocity);
 	
 	for(const auto & entry : treatio) {
 		
@@ -432,18 +443,66 @@ static bool ARX_INTERACTIVE_CheckFULLCollision(const PHYSICS_BOX_DATA & pbox, En
 		   || entity.index() == source.no_collide
 		   || (entity.ioflags & (IO_CAMERA | IO_MARKER | IO_ITEM))
 		   || entity.usepath
-		   || ((entity.ioflags & IO_NPC) && (source.ioflags & IO_NO_NPC_COLLIDE))
-		   || !closerThan(entity.pos, pbox.vert[0].pos, 600.f)
-		   || !In3DBBoxTolerance(pbox.vert[0].pos, entity.bbox3D, pbox.radius)) {
+		   || !closerThan(entity.pos, pbox.vert[0].pos, 600.f)) {
 			continue;
 		}
 		
-		if((entity.ioflags & IO_NPC) && entity._npcdata->lifePool.current > 0.f) {
-			for(const PhysicsParticle & vertex : pbox.vert) {
-				if(PointInCylinder(entity.physics.cyl, vertex.pos)) {
-					return true;
+		if((entity.ioflags & IO_NPC) && entity._npcdata && entity._npcdata->lifePool.current > 0.f) {
+			// In vanilla, props with IO_NO_NPC_COLLIDE (so walking NPCs don't trip on sleeping furniture)
+			// also flew straight through NPCs when actively thrown! Allow moving pbox hits in remaster mode.
+			if(!remaster) {
+				if((source.ioflags & IO_NO_NPC_COLLIDE)
+				   || !In3DBBoxTolerance(pbox.vert[0].pos, entity.bbox3D, pbox.radius)) {
+					continue;
+				}
+				for(const PhysicsParticle & vertex : pbox.vert) {
+					if(PointInCylinder(entity.physics.cyl, vertex.pos)) {
+						if(outHitNpc) {
+							*outHitNpc = &entity;
+						}
+						if(outHitPos) {
+							*outHitPos = vertex.pos;
+						}
+						return true;
+					}
+				}
+			} else {
+				if((source.ioflags & IO_NO_NPC_COLLIDE) && speed2 < 18.f * 18.f) {
+					continue;
+				}
+				// Use live NPC cylinder padded by prop half-extent and sweep oldpos -> pos so stools never tunnel
+				Cylinder hitCyl = getEntityCylinder(entity);
+				hitCyl.radius += glm::clamp(pbox.radius * 0.45f, 4.f, 18.f);
+				for(size_t vi = 0; vi < pbox.vert.size(); vi++) {
+					const Vec3f & curP = pbox.vert[vi].pos;
+					if(PointInCylinder(hitCyl, curP)) {
+						if(outHitNpc) {
+							*outHitNpc = &entity;
+						}
+						if(outHitPos) {
+							*outHitPos = curP;
+						}
+						return true;
+					}
+					if(oldpos) {
+						const Vec3f midP = (oldpos[vi] + curP) * 0.5f;
+						if(PointInCylinder(hitCyl, midP)) {
+							if(outHitNpc) {
+								*outHitNpc = &entity;
+							}
+							if(outHitPos) {
+								*outHitPos = midP;
+							}
+							return true;
+						}
+					}
 				}
 			}
+			continue;
+		}
+		
+		if(((entity.ioflags & IO_NPC) && (source.ioflags & IO_NO_NPC_COLLIDE))
+		   || !In3DBBoxTolerance(pbox.vert[0].pos, entity.bbox3D, pbox.radius)) {
 			continue;
 		}
 		
@@ -560,20 +619,60 @@ static void ARX_EERIE_PHYSICS_BOX_Compute(PHYSICS_BOX_DATA & pbox, float framedi
 		}
 	}
 	
-	if(!collisionPoly && !ARX_INTERACTIVE_CheckFULLCollision(pbox, source) && !IsObjectInField(pbox)) {
+	Entity * hitNpc = nullptr;
+	Vec3f hitNpcPos = pbox.vert[0].pos;
+	const bool remaster = isRemasterPhysicsEnabled();
+	const bool hitInteractive = (remaster || !collisionPoly)
+	                            ? ARX_INTERACTIVE_CheckFULLCollision(pbox, source, &hitNpc, &hitNpcPos, oldpos)
+	                            : false;
+	if(!collisionPoly && !hitInteractive && !IsObjectInField(pbox)) {
 		pbox.stopcount = std::max(pbox.stopcount - 2, 0);
 		return;
 	}
 	
-	Material collisionMat = MATERIAL_STONE;
-	if(collisionPoly) {
-		collisionMat = polyTypeToCollisionMaterial(*collisionPoly);
-	}
 	Vec3f velocity = pbox.vert[0].velocity;
 	float power = (glm::abs(velocity.x) + glm::abs(velocity.y) + glm::abs(velocity.z)) * .01f;
-	ARX_TEMPORARY_TrySound(source, collisionMat, 0.4f + power);
+	if(hitNpc && remaster) {
+		GameInstant now = g_gameTime.now();
+		if(now > source.soundtime) {
+			source.soundcount++;
+			if(source.soundcount < 5) {
+				std::string_view srcMat = ARX_MATERIAL_GetNameById(EEIsUnderWater(source.pos) ? MATERIAL_WATER : source.material);
+				std::string_view npcMat = !hitNpc->armormaterial.empty() ? std::string_view(hitNpc->armormaterial) : std::string_view("flesh");
+				ARX_SOUND_PlayCollision(srcMat, npcMat, std::min(0.62f + power, 1.f), 1.f, hitNpcPos, &source);
+				source.soundtime = now + 100ms;
+			}
+		}
+		notifyNpcThrownObjectImpact(*hitNpc, source, hitNpcPos, velocity);
+	} else {
+		Material collisionMat = MATERIAL_STONE;
+		if(collisionPoly) {
+			collisionMat = polyTypeToCollisionMaterial(*collisionPoly);
+		}
+		ARX_TEMPORARY_TrySound(source, collisionMat, 0.4f + power);
+		if(collisionPoly && remaster && source.soundcount <= 2) {
+			const float speed = glm::length(velocity);
+			if(speed > 45.f) {
+				const float factor = glm::clamp(1.0f + (speed - 45.f) * 0.01f, ARX_NPC_AUDIBLE_FACTOR_MIN, 2.2f);
+				spawnAudibleSound(pbox.vert[0].pos, source, factor);
+			}
+		}
+	}
 	
-	if(!collisionPoly) {
+	if(hitNpc && remaster) {
+		for(size_t k = 0; k < pbox.vert.size(); k++) {
+			PhysicsParticle * pv = &pbox.vert[k];
+			pv->velocity = npc_physics::reflectThrownVelocityOnCylinder(
+				pv->velocity, hitNpc->pos, hitNpc->physics.cyl.height, hitNpcPos);
+			if(collisionPoly) {
+				const float t = glm::dot(collisionPoly->norm, pv->velocity);
+				if(t < 0.f) {
+					pv->velocity -= collisionPoly->norm * (1.5f * t);
+				}
+			}
+			pv->pos = oldpos[k];
+		}
+	} else if(!collisionPoly) {
 		for(size_t k = 0; k < pbox.vert.size(); k++) {
 			PhysicsParticle * pv = &pbox.vert[k];
 			pv->velocity *= Vec3f(-0.3f, -0.4f, -0.3f);

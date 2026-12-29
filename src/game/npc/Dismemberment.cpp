@@ -256,7 +256,7 @@ static DismembermentFlags GetCutFlag(std::string_view str) {
 		return FLAG_CUT_LARM;
 	}
 	if(str == "cut_rarm") {
-		return FLAG_CUT_HEAD;
+		return FLAG_CUT_RARM;
 	}
 	if(str == "cut_lleg") {
 		return FLAG_CUT_LLEG;

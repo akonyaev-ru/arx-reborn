@@ -200,6 +200,7 @@ public:
 	[[nodiscard]] size_t getMaxTextureSize() const override { return 16384; }
 	void setRemasterGraphics(bool enabled) override;
 	[[nodiscard]] bool isRemasterGraphicsEnabled() const override { return m_requestedPostProcess; }
+	[[nodiscard]] bool isHardwareVSyncBlocking() const override { return m_presentMode == SDL_GPU_PRESENTMODE_VSYNC; }
 	[[nodiscard]] bool supportsSrgbAlbedo() const { return m_srgbAlbedoSupported; }
 	
 	void present();
@@ -303,6 +304,9 @@ private:
 		SDLGpuTexture * textures[3];
 		u32 samplerKeys[3];
 		u32 pbrSamplerKey;
+		bool hasWorldBounds;
+		glm::vec3 aabbMin;
+		glm::vec3 aabbMax;
 	};
 	
 	struct FrameCommand {
@@ -318,6 +322,7 @@ private:
 	void shutdown();
 	void createShaders();
 	void createPostProcessPipelines();
+	void prewarmPipelines();
 	void createDummyTexture();
 	void ensureRenderTargets(u32 width, u32 height);
 	void releaseRenderTargets();
@@ -341,6 +346,7 @@ private:
 	SDL_Window * m_window;
 	SDL_GPUDevice * m_device;
 	bool m_windowClaimed;
+	SDL_GPUPresentMode m_presentMode;
 	SDL_GPUTextureFormat m_colorFormat;
 	SDL_GPUTextureFormat m_hdrFormat;
 	SDL_GPUTextureFormat m_depthFormat;
@@ -388,6 +394,7 @@ private:
 	SDL_GPUTexture * m_aoBlurTemp;
 	SDL_GPUTexture * m_volTarget;
 	SDL_GPUTexture * m_volBlurTemp;
+	SDL_GPUTexture * m_volUpscaled;
 	SDL_GPUTexture * m_bloomNearA;
 	SDL_GPUTexture * m_bloomNearB;
 	SDL_GPUTexture * m_bloomWideA;
@@ -414,6 +421,9 @@ private:
 	SDL_GPUBuffer * m_indexGpuBuf;
 	SDL_GPUTransferBuffer * m_indexTransferBuf;
 	u32 m_indexBufCapacity;
+	
+	SDL_GPUTransferBuffer * m_texUploadTransferBuf;
+	u32 m_texUploadTransferCapacity;
 	
 	std::unordered_map<u64, SDL_GPUGraphicsPipeline *> m_pipelines;
 	std::unordered_map<u32, SDL_GPUSampler *> m_samplers;

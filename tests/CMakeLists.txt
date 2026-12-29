@@ -8,6 +8,9 @@ set(arxtest_TESTCASES
 	
 	tests/TestMain.cpp
 	
+	tests/game/NpcPhysicsTest.h
+	tests/game/NpcPhysicsTest.cpp
+	
 	tests/graphics/ColorTest.h
 	tests/graphics/ColorTest.cpp
 	

@@ -93,7 +93,17 @@ def classify_texture(rel_posix: str) -> MaterialProfile:
 	if is_lava:
 		return MaterialProfile("lava", True, False, 0.0, 0.80, 0.94, 0.0, 0.0, 0.0)
 
-	if any(k in name for k in ("[metal]", "[iron]", "[weapon]", "_metal", "door_lock", "grid", "chain")):
+	if (
+		not name.startswith("npc_")
+		and any(
+			k in name
+			for k in (
+				"[metal]", "[iron]", "[weapon]", "(weapon)", "_metal", "door_lock",
+				"grid", "chain", "sword", "sabre", "dagger", "shield", "mithril", "mythril",
+				"gold_ring", "silver_ring", "gold_cup", "lingot",
+			)
+		)
+	):
 		is_precious = any(k in name for k in ("gold", "mithril", "silver", "jewel"))
 		return MaterialProfile(
 			kind="metal_precious" if is_precious else "metal",

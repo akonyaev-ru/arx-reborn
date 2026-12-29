@@ -118,7 +118,8 @@ constexpr const bool
 	rawMouseInput = true,
 	borderTurning = true,
 	useAltRuneRecognition = true,
-	improvedBowAim = true;
+	improvedBowAim = true,
+	remasterPhysics = true;
 
 #ifdef ARX_DEBUG
 const bool allowConsole = true;
@@ -277,6 +278,7 @@ constexpr const std::string_view
 	borderTurning = "border_turning",
 	useAltRuneRecognition = "improved_rune_recognition",
 	improvedBowAim = "improved_bow_aim",
+	remasterPhysics = "remaster_physics",
 	quickLevelTransition = "quick_level_transition",
 	allowConsole = "allow_console";
 
@@ -541,6 +543,7 @@ bool Config::save() {
 	writer.writeKey(Key::borderTurning, input.borderTurning);
 	writer.writeKey(Key::useAltRuneRecognition, input.useAltRuneRecognition);
 	writer.writeKey(Key::improvedBowAim, input.improvedBowAim);
+	writer.writeKey(Key::remasterPhysics, input.remasterPhysics);
 	writer.writeKey(Key::quickLevelTransition, int(input.quickLevelTransition));
 	if(input.allowConsole) {
 		// Only write this if true so that switching from release to debug builds enables the console
@@ -681,6 +684,7 @@ bool Config::init(const fs::path & file) {
 	input.borderTurning = reader.getKey(Section::Input, Key::borderTurning, Default::borderTurning);
 	input.useAltRuneRecognition = reader.getKey(Section::Input, Key::useAltRuneRecognition, Default::useAltRuneRecognition);
 	input.improvedBowAim = reader.getKey(Section::Input, Key::improvedBowAim, Default::improvedBowAim);
+	input.remasterPhysics = reader.getKey(Section::Input, Key::remasterPhysics, Default::remasterPhysics);
 	int quickLevelTransition = reader.getKey(Section::Input, Key::quickLevelTransition, Default::quickLevelTransition);
 	input.quickLevelTransition = QuickLevelTransition(glm::clamp(quickLevelTransition, 0, 2));
 	input.allowConsole = reader.getKey(Section::Input, Key::allowConsole, Default::allowConsole);
