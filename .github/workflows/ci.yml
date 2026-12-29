@@ -92,12 +92,18 @@ jobs:
     - name: Build, Test & Stage Windows Bundle
       shell: pwsh
       run: |
+        $ErrorActionPreference = 'Stop'
         $vcpkgBin = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin"
         $env:PATH = "$vcpkgBin;$env:PATH"
         cmake --build build-release
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         .\build-release\arxtest.exe
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         New-Item -ItemType Directory -Force -Path dist\ArxReborn-Windows-x64\data, dist\ArxReborn-Windows-x64\tools | Out-Null
-        Copy-Item build-release\arx.exe, build-release\arxunpak.exe -Destination dist\ArxReborn-Windows-x64\ -ErrorAction SilentlyContinue
+        Copy-Item build-release\arx.exe -Destination dist\ArxReborn-Windows-x64\
+        if (Test-Path build-release\arxunpak.exe) { Copy-Item build-release\arxunpak.exe -Destination dist\ArxReborn-Windows-x64\ }
+        if (Test-Path build-release\arxsavetool.exe) { Copy-Item build-release\arxsavetool.exe -Destination dist\ArxReborn-Windows-x64\ }
+        if (-not (Test-Path dist\ArxReborn-Windows-x64\arx.exe)) { throw "arx.exe missing from Windows bundle!" }
         Copy-Item "$vcpkgBin\*.dll" -Destination dist\ArxReborn-Windows-x64\
         Copy-Item -Recurse data\core -Destination dist\ArxReborn-Windows-x64\data\core
         Copy-Item -Recurse tools\remaster_textures -Destination dist\ArxReborn-Windows-x64\tools\remaster_textures

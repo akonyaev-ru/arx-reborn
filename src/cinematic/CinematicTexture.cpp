@@ -126,7 +126,7 @@ std::unique_ptr<CinematicBitmap> CreateCinematicBitmap(const res::path & path, i
 	if(size_t(imgSize.x) <= maxSingleTex && size_t(imgSize.y) <= maxSingleTex) {
 		Texture * tex = GRenderer->createTexture();
 		tex->create(cinematicImage, 0);
-		bi->grid.AddFullTextureUVs(bi->m_size, imgSize, bi->m_count * scale, tex);
+		bi->grid.AddFullTextureUVs(bi->m_size, imgSize, bi->m_count * s32(scale), tex);
 		bi->grid.m_scale = scale;
 		return bi;
 	}

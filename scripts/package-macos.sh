@@ -113,6 +113,60 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
 PLIST
 
 if command -v codesign >/dev/null 2>&1; then
+  # Bundle all non-system dylibs (SDL3, FreeType, OpenAL Soft, libepoxy, etc.) into Contents/Frameworks
+  # so Arx Reborn.app runs standalone on any Apple Silicon Mac without Homebrew installed.
+  FRAMEWORKS_DIR="$APP_BUNDLE/Contents/Frameworks"
+  mkdir -p "$FRAMEWORKS_DIR"
+  python3 - "$APP_BUNDLE/Contents/MacOS/arx" "$APP_BUNDLE/Contents/MacOS/arxtool" "$APP_BUNDLE/Contents/MacOS/arxunpak" "$FRAMEWORKS_DIR" <<'PY'
+import os, shutil, subprocess, sys
+
+targets = [p for p in sys.argv[1:-1] if os.path.isfile(p) and not os.path.islink(p)]
+fw_dir = sys.argv[-1]
+
+def list_deps(binary):
+    out = subprocess.check_output(["otool", "-L", binary], text=True)
+    deps = []
+    for line in out.splitlines()[1:]:
+        line = line.strip()
+        if not line:
+            continue
+        dep = line.split(" (", 1)[0]
+        if dep.startswith("/usr/lib/") or dep.startswith("/System/") or dep.startswith("@"):
+            continue
+        deps.append(dep)
+    return deps
+
+queue = list(targets)
+copied = {}  # basename -> dest_path
+processed = set()
+
+while queue:
+    cur = queue.pop(0)
+    if cur in processed:
+        continue
+    processed.add(cur)
+    is_fw = os.path.dirname(os.path.abspath(cur)) == os.path.abspath(fw_dir)
+    for dep in list_deps(cur):
+        real_dep = os.path.realpath(dep)
+        if not os.path.isfile(real_dep):
+            continue
+        base = os.path.basename(dep)
+        dest = os.path.join(fw_dir, base)
+        if base not in copied:
+            shutil.copy2(real_dep, dest)
+            os.chmod(dest, 0o755)
+            subprocess.check_call(["install_name_tool", "-id", f"@loader_path/{base}", dest])
+            copied[base] = dest
+            queue.append(dest)
+        new_ref = f"@loader_path/{base}" if is_fw else f"@executable_path/../Frameworks/{base}"
+        subprocess.check_call(["install_name_tool", "-change", dep, new_ref, cur])
+
+# Verify zero external Homebrew/local references remain in main binary
+leftover = list_deps(targets[0])
+if leftover:
+    raise SystemExit(f"ERROR: external dylibs still referenced by arx: {leftover}")
+print(f"[arx-reborn] Bundled {len(copied)} standalone frameworks into Contents/Frameworks")
+PY
   codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
 fi
 
