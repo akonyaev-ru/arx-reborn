@@ -15,6 +15,8 @@ set(arxtest_TESTCASES
 	tests/graphics/ColorTest.cpp
 	tests/graphics/GlbMeshTest.h
 	tests/graphics/GlbMeshTest.cpp
+	tests/graphics/ProceduralPbrTest.h
+	tests/graphics/ProceduralPbrTest.cpp
 	
 	tests/gui/RemasterQoLTest.h
 	tests/gui/RemasterQoLTest.cpp

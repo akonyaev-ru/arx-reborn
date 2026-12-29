@@ -971,11 +971,9 @@ public:
 			cb->setValue(glm::clamp(config.video.remasterQuality, 0, 2));
 			cb->valueChanged = [this](int pos, std::string_view /* string */) {
 				config.video.remasterQuality = glm::clamp(pos, 0, 2);
-				static const int kPresetScales[3] = { 50, 72, 100 };
-				static const int kPresetSliderIdx[3] = { 0, 2, 4 };
-				config.video.renderScale = kPresetScales[config.video.remasterQuality];
+				config.video.renderScale = 0; // Auto per-display DPI scale for the chosen profile
 				if(m_renderScaleSlider) {
-					m_renderScaleSlider->setValue(kPresetSliderIdx[config.video.remasterQuality]);
+					m_renderScaleSlider->setValue(0);
 				}
 				if(GRenderer) {
 					GRenderer->setRemasterQuality(config.video.remasterQuality, config.video.renderScale);
@@ -988,25 +986,28 @@ public:
 			const bool isRu = (config.interface.language.compare(0, 2, "ru") == 0);
 			std::string_view label = isRu ? "Масштаб 3D-рендера" : "3D Render Scale";
 			auto cb = std::make_unique<CycleTextWidget>(sliderSize(), hFontMenu, label);
-			static const int kScales[5] = { 50, 62, 72, 85, 100 };
+			static const int kScales[6] = { 0, 50, 62, 72, 85, 100 };
+			cb->addEntry(isRu ? "Авто (DPI)" : "Auto (DPI)");
 			cb->addEntry("50%");
 			cb->addEntry("62%");
 			cb->addEntry(isRu ? "72% (Баланс)" : "72% (Balanced)");
 			cb->addEntry("85%");
 			cb->addEntry("100% (Retina)");
-			int bestIdx = 2;
-			int bestDiff = 999;
-			for(int i = 0; i < 5; i++) {
-				int diff = std::abs(config.video.renderScale - kScales[i]);
-				if(diff < bestDiff) {
-					bestDiff = diff;
-					bestIdx = i;
+			int bestIdx = 0;
+			if(config.video.renderScale > 0) {
+				int bestDiff = 999;
+				for(int i = 1; i < 6; i++) {
+					int diff = std::abs(config.video.renderScale - kScales[i]);
+					if(diff < bestDiff) {
+						bestDiff = diff;
+						bestIdx = i;
+					}
 				}
 			}
 			cb->setValue(bestIdx);
 			cb->valueChanged = [](int pos, std::string_view /* string */) {
-				static const int kScaleChoices[5] = { 50, 62, 72, 85, 100 };
-				config.video.renderScale = kScaleChoices[glm::clamp(pos, 0, 4)];
+				static const int kScaleChoices[6] = { 0, 50, 62, 72, 85, 100 };
+				config.video.renderScale = kScaleChoices[glm::clamp(pos, 0, 5)];
 				if(GRenderer) {
 					GRenderer->setRemasterQuality(config.video.remasterQuality, config.video.renderScale);
 				}

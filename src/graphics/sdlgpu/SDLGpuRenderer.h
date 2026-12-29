@@ -384,8 +384,11 @@ private:
 	
 	struct alignas(16) GtaoUniforms {
 		glm::mat4 invProj;
+		glm::mat4 proj;
 		glm::vec4 texelAndParams;
 		glm::vec4 projParams;
+		glm::vec4 contactLightView;
+		glm::vec4 contactParams;
 	};
 	
 	struct alignas(16) PostVec4Uniform {

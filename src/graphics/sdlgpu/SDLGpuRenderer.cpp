@@ -37,18 +37,24 @@
 #include "io/log/Logger.h"
 #include "io/resource/PakReader.h"
 #include "platform/CrashHandler.h"
+#include "graphics/sdlgpu/ProceduralPbr.h"
 #include "platform/ProgramOptions.h"
 #include "platform/profiler/Profiler.h"
 #include "scene/Light.h"
 #include "window/RenderWindow.h"
 
 static bool g_disablePostProcess = false;
+static bool g_disableProceduralPbr = false;
 static bool g_logLoadedTextures = false;
 static int g_cliRemasterQuality = -1;
 static int g_cliRenderScale = -1;
 
 static void disablePostProcessOption() {
 	g_disablePostProcess = true;
+}
+
+static void disableProceduralPbrOption() {
+	g_disableProceduralPbr = true;
 }
 
 static void logTexturesOption() {
@@ -60,13 +66,14 @@ static void setRemasterQualityOption(int q) {
 }
 
 static void setRenderScaleOption(int pct) {
-	g_cliRenderScale = std::clamp(pct, 50, 100);
+	g_cliRenderScale = (pct <= 0) ? 0 : std::clamp(pct, 50, 100);
 }
 
 ARX_PROGRAM_OPTION("no-postprocess", "", "Disable HDR/ACES/Bloom/GTAO/PBR post-processing", &disablePostProcessOption)
+ARX_PROGRAM_OPTION("no-procedural-pbr", "", "Disable on-the-fly procedural PBR maps for vanilla .pak textures", &disableProceduralPbrOption)
 ARX_PROGRAM_OPTION("log-textures", "", "Log 3D textures loaded by SDLGpuRenderer", &logTexturesOption)
 ARX_PROGRAM_OPTION_ARG("remaster-quality", "", "Override remaster quality preset (0=Eco, 1=Cool Laptop, 2=Ultra)", &setRemasterQualityOption, "PRESET")
-ARX_PROGRAM_OPTION_ARG("render-scale", "", "Override 3D internal render scale percentage (50..100)", &setRenderScaleOption, "PERCENT")
+ARX_PROGRAM_OPTION_ARG("render-scale", "", "Override 3D internal render scale percentage (0=Auto, 50..100)", &setRenderScaleOption, "PERCENT")
 
 namespace {
 
@@ -937,6 +944,48 @@ void SDLGpuTexture::loadPbrSidecarMaps() {
 	if(!m_ormHandle) {
 		loadSidecar("_orm.png", m_ormHandle, m_ormMipLevels, m_ormSize, m_ormStagingRgba);
 	}
+	
+	// Vanilla+ PBR out-of-the-box: when no external 4x _normal/_orm sidecars exist (e.g. clean 5 MB Steam release),
+	// synthesize clean, denoised Normal + ORM maps once on load for whitelisted stone, wood, metal & ice textures.
+	if(!g_disableProceduralPbr && !m_normalHandle && !m_ormHandle && !m_stagingRgba.empty()
+	   && m_storedSize.x >= 4 && m_storedSize.y >= 4) {
+		const arx::sdlgpu::ProceduralPbrMaterial mat =
+			arx::sdlgpu::classifyProceduralPbrMaterial(m_filename.string());
+		if(mat != arx::sdlgpu::ProceduralPbrMaterial::None) {
+			const u32 sw = u32(m_storedSize.x);
+			const u32 sh = u32(m_storedSize.y);
+			std::vector<u8> procNormal;
+			std::vector<u8> procOrm;
+			if(arx::sdlgpu::generateProceduralNormalAndOrm(m_stagingRgba.data(), sw, sh, mat, procNormal, procOrm)) {
+				auto createProcTex = [&](std::vector<u8> && rgbaData, SDL_GPUTexture * & outHandle,
+				                         u32 & outMips, Vec2i & outSize, std::vector<u8> & outStaging) {
+					const u32 mips = computeMipLevels(sw, sh);
+					SDL_GPUTextureCreateInfo info = { };
+					info.type = SDL_GPU_TEXTURETYPE_2D;
+					info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+					info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER
+					             | (mips > 1 ? SDL_GPU_TEXTUREUSAGE_COLOR_TARGET : 0u);
+					info.width = sw;
+					info.height = sh;
+					info.layer_count_or_depth = 1;
+					info.num_levels = mips;
+					info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+					SDL_GPUTexture * tex = SDL_CreateGPUTexture(m_renderer->getDevice(), &info);
+					if(tex) {
+						outHandle = tex;
+						outMips = mips;
+						outSize = Vec2i(s32(sw), s32(sh));
+						outStaging = std::move(rgbaData);
+					}
+				};
+				createProcTex(std::move(procNormal), m_normalHandle, m_normalMipLevels, m_normalSize, m_normalStagingRgba);
+				createProcTex(std::move(procOrm), m_ormHandle, m_ormMipLevels, m_ormSize, m_ormStagingRgba);
+				m_isBc5Normal = false;
+				m_normalPrebakedMips = false;
+				m_ormPrebakedMips = false;
+			}
+		}
+	}
 }
 
 void SDLGpuTexture::upload() {
@@ -1321,7 +1370,8 @@ bool SDLGpuRenderer::createDevice(SDL_Window * window, bool debugMode) {
 	
 	m_requestedPostProcess = config.video.remasterGraphics;
 	m_remasterQuality = (g_cliRemasterQuality >= 0) ? g_cliRemasterQuality : glm::clamp(config.video.remasterQuality, 0, 2);
-	m_renderScalePercent = (g_cliRenderScale >= 50) ? g_cliRenderScale : glm::clamp(config.video.renderScale, 50, 100);
+	m_renderScalePercent = (g_cliRenderScale >= 0) ? g_cliRenderScale
+	                       : ((config.video.renderScale <= 0) ? 0 : glm::clamp(config.video.renderScale, 50, 100));
 	m_postProcessEnabled = m_hdrSupported && m_requestedPostProcess && !g_disablePostProcess;
 	
 	const SDL_GPUTextureUsageFlags srgbMipUsage =
@@ -1345,7 +1395,7 @@ bool SDLGpuRenderer::createDevice(SDL_Window * window, bool debugMode) {
 	LogInfo << "Using SDL_GPU backend: " << driver
 	        << " (HDR:" << (m_postProcessEnabled ? (m_hdrFormat == SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT ? "R11G11B10" : "RGBA16F") : "off")
 	        << ", Preset:" << m_remasterQuality
-	        << ", 3DScale:" << m_renderScalePercent << "%"
+	        << ", 3DScale:" << (m_renderScalePercent == 0 ? std::string("Auto") : (std::to_string(m_renderScalePercent) + "%"))
 	        << ", BCn:" << (m_bcnSupported ? "on" : "off")
 	        << ", sRGB-Mip:" << (m_srgbAlbedoSupported ? "on" : "off") << ")";
 	CrashHandler::setVariable("GPU backend", std::string("SDL_GPU (") + driver + ")");
@@ -1912,7 +1962,7 @@ void SDLGpuRenderer::setRemasterGraphics(bool enabled) {
 
 void SDLGpuRenderer::setRemasterQuality(int quality, int renderScalePercent) {
 	m_remasterQuality = glm::clamp(quality, 0, 2);
-	m_renderScalePercent = glm::clamp(renderScalePercent, 50, 100);
+	m_renderScalePercent = (renderScalePercent <= 0) ? 0 : glm::clamp(renderScalePercent, 50, 100);
 }
 
 void SDLGpuRenderer::ensureRenderTargets(u32 width, u32 height) {
@@ -1920,7 +1970,8 @@ void SDLGpuRenderer::ensureRenderTargets(u32 width, u32 height) {
 	if(width == 0 || height == 0) {
 		return;
 	}
-	const float scale = m_postProcessEnabled ? glm::clamp(float(m_renderScalePercent) * 0.01f, 0.5f, 1.0f) : 1.0f;
+	const int effectivePct = arx::sdlgpu::computeEffectiveRenderScale(width, height, m_remasterQuality, m_renderScalePercent);
+	const float scale = m_postProcessEnabled ? (float(effectivePct) * 0.01f) : 1.0f;
 	const u32 desiredSceneW = m_postProcessEnabled
 	                          ? std::max<u32>(320u, (u32(std::lround(float(width) * scale)) + 1u) & ~1u)
 	                          : width;
@@ -3936,13 +3987,44 @@ void SDLGpuRenderer::runPostProcessPreComposite(SDL_GPUCommandBuffer * cmdBuf,
 		SDL_EndGPURenderPass(postPass);
 	};
 	
-	// 1. GTAO / SSAO + separable 5-tap bilateral blur (half-res; skipped in Eco preset)
+	// 1. GTAO / SSAO + Screen-Space Contact Shadows + separable 5-tap bilateral blur (half-res; skipped in Eco preset)
 	if(m_remasterQuality >= 1 && m_depthSampleable && m_depthTarget
 	   && m_aoTarget && m_aoBlurTemp && m_pipeGtao && m_pipeAoBlur) {
 		GtaoUniforms gtaoU = { };
 		gtaoU.invProj = glm::inverse(m_sceneProjection);
+		gtaoU.proj = m_sceneProjection;
 		gtaoU.texelAndParams = glm::vec4(1.f / float(m_halfWidth), 1.f / float(m_halfHeight), 52.f, 0.95f);
 		gtaoU.projParams = glm::vec4(m_sceneProjection[0][0], -m_sceneProjection[1][1], 1.5f, 52.f);
+		
+		// Pick the dominant nearby dungeon light (preferring dynamic torches/flames) for Screen-Space Contact Shadows
+		const int lightCount = std::min(int(m_lightUniforms.cameraPosAndCount.w + 0.5f), 32);
+		const glm::vec3 camPos = glm::vec3(m_lightUniforms.cameraPosAndCount);
+		float bestScore = 0.f;
+		glm::vec4 bestLightView(0.f);
+		for(int i = 0; i < lightCount; ++i) {
+			const glm::vec4 pr = m_lightUniforms.lights[i].posRadius;
+			const float radius = pr.w;
+			if(radius <= 10.f) {
+				continue;
+			}
+			const glm::vec3 lpos(pr);
+			const float dist = glm::length(lpos - camPos);
+			if(dist > radius + 650.f) {
+				continue;
+			}
+			const float intensity = std::max(m_lightUniforms.lights[i].colorInt.w, 0.1f);
+			const bool isDyn = (m_lightUniforms.lights[i].meta.y > 0.5f);
+			const float score = (intensity * (isDyn ? 1.8f : 1.0f)) / (dist + 80.f);
+			if(score > bestScore) {
+				bestScore = score;
+				const glm::vec4 vpos = m_sceneView * glm::vec4(lpos, 1.f);
+				bestLightView = glm::vec4(vpos.x, vpos.y, vpos.z, radius);
+			}
+		}
+		gtaoU.contactLightView = bestLightView;
+		const float csSteps = (m_remasterQuality >= 2) ? 10.f : 8.f;
+		gtaoU.contactParams = glm::vec4(24.f, 14.f, 0.48f, csSteps);
+		
 		SDL_GPUTextureSamplerBinding gtaoBind[1] = { { m_depthTarget, m_postNearestSampler } };
 		runFullscreenPass(m_aoTarget, m_halfWidth, m_halfHeight, m_pipeGtao, gtaoBind, 1, &gtaoU, sizeof(gtaoU));
 		

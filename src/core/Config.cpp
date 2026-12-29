@@ -76,7 +76,7 @@ constexpr const std::string_view
 constexpr const int
 	refreshRate = 0,
 	remasterQuality = 1,
-	renderScale = 72,
+	renderScale = 0,
 	levelOfDetail = 2,
 	vsync = -1,
 	fpsLimit = -1,
@@ -611,7 +611,8 @@ bool Config::init(const fs::path & file) {
 	video.renderer = reader.getKey(Section::Video, Key::renderer, Default::renderer);
 	video.remasterGraphics = reader.getKey(Section::Video, Key::remasterGraphics, Default::remasterGraphics);
 	video.remasterQuality = glm::clamp(reader.getKey(Section::Video, Key::remasterQuality, Default::remasterQuality), 0, 2);
-	video.renderScale = glm::clamp(reader.getKey(Section::Video, Key::renderScale, Default::renderScale), 50, 100);
+	int rawRenderScale = reader.getKey(Section::Video, Key::renderScale, Default::renderScale);
+	video.renderScale = (rawRenderScale <= 0) ? 0 : glm::clamp(rawRenderScale, 50, 100);
 	std::string_view resolution = reader.getKey(Section::Video, Key::resolution, Default::resolution);
 	if(resolution == "auto") {
 		video.mode.resolution = Vec2i(0);
