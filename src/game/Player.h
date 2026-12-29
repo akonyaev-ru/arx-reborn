@@ -479,4 +479,9 @@ void notifyPlayerBowRelease(float bowAimRatio);
 Anglef updatePlayerCombatCameraAngles(float dtSec);
 void sampleAndRenderPlayerBladeRibbon();
 
+bool tryTriggerPlayerCombatKick();
+bool tryTriggerPlayerTimedParry();
+bool tryConsumePlayerTimedParry(Entity * attacker, const Vec3f * hitPos = nullptr);
+void getPlayerParryHudState(float & activeRatio, float & successFlashRatio) noexcept;
+
 #endif // ARX_GAME_PLAYER_H

@@ -66,6 +66,7 @@ struct NpcRuntimePhysics {
 	GameInstant startleCooldownEnd;
 	GameInstant fullBodyStaggerCooldownEnd;
 	GameInstant propStaggerWatchdogEnd;
+	GameInstant parryVulnerableEnd;
 	bool propStaggerActive = false;
 	bool hasImpactTurnTarget = false;
 	float impactTurnTargetYaw = 0.f;
@@ -92,6 +93,12 @@ bool trySafeNpcDisplacement(Entity & npc, const Vec3f & delta, float maxStepY = 
 
 void applyNpcHitImpulse(Entity & npc, const Vec3f & worldDirFromAttacker, const Vec3f * hitPos,
                         float power, bool blockedByArmor);
+
+bool applyNpcCombatKick(Entity & npc, const Vec3f & kickDirXZ);
+void applyNpcParryStagger(Entity & npc, const Vec3f & awayDirXZ);
+bool isNpcParryVulnerable(const Entity & npc) noexcept;
+bool consumeNpcParryVulnerability(Entity & npc) noexcept;
+bool launchPropFromCombatKick(Entity & prop, const Entity & kicker, const Vec3f & kickDirXZ);
 
 void notifyNpcThrownObjectImpact(Entity & npc, Entity & thrownItem, const Vec3f & hitPos, const Vec3f & velocity);
 

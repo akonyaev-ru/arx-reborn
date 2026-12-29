@@ -30,6 +30,8 @@ class NpcPhysicsTest final : public CppUnit::TestFixture {
 	CPPUNIT_TEST(propImpactStaggerAndFootKickTest);
 	CPPUNIT_TEST(closestPointOnTriangleGeometryTest);
 	CPPUNIT_TEST(combatCameraAngularSpringDampingTest);
+	CPPUNIT_TEST(combatKickConeAndKnockbackTest);
+	CPPUNIT_TEST(timedParryWindowAndRiposteTest);
 	CPPUNIT_TEST_SUITE_END();
 	
 public:
@@ -46,6 +48,8 @@ public:
 	void propImpactStaggerAndFootKickTest();
 	void closestPointOnTriangleGeometryTest();
 	void combatCameraAngularSpringDampingTest();
+	void combatKickConeAndKnockbackTest();
+	void timedParryWindowAndRiposteTest();
 	
 };
 

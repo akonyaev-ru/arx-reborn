@@ -1780,6 +1780,37 @@ void HudRoot::draw() {
 	
 	if(player.Interface & INTER_COMBATMODE) {
 		hitStrengthGauge.draw();
+		
+		// Subtle golden guard-arc brackets around crosshair during active Timed Parry window / flash
+		float parryActive = 0.f;
+		float parryFlash = 0.f;
+		getPlayerParryHudState(parryActive, parryFlash);
+		if(parryActive > 0.01f || parryFlash > 0.01f) {
+			const Vec2f center = Vec2f(g_size.center());
+			const float uiScale = std::max(1.f, float(g_size.height()) / 1080.f);
+			const bool isSuccess = (parryFlash > 0.01f);
+			const float t = isSuccess ? parryFlash : parryActive;
+			const float halfSpan = (isSuccess ? (28.f + (1.f - t) * 18.f) : (24.f + t * 10.f)) * uiScale;
+			const float height = (isSuccess ? 26.f : 20.f) * uiScale;
+			const float thick = (isSuccess ? 3.f : 2.f) * uiScale;
+			const Color col = isSuccess
+				? Color::rgba(1.f, 0.90f, 0.42f, t * 0.92f)
+				: Color::rgba(0.92f, 0.78f, 0.36f, t * 0.72f);
+			// Left bracket [
+			EERIEDrawBitmap(Rectf(center.x - halfSpan, center.y - height * 0.5f,
+			                      center.x - halfSpan + thick, center.y + height * 0.5f), 0.f, nullptr, col);
+			EERIEDrawBitmap(Rectf(center.x - halfSpan, center.y - height * 0.5f,
+			                      center.x - halfSpan + thick * 3.f, center.y - height * 0.5f + thick), 0.f, nullptr, col);
+			EERIEDrawBitmap(Rectf(center.x - halfSpan, center.y + height * 0.5f - thick,
+			                      center.x - halfSpan + thick * 3.f, center.y + height * 0.5f), 0.f, nullptr, col);
+			// Right bracket ]
+			EERIEDrawBitmap(Rectf(center.x + halfSpan - thick, center.y - height * 0.5f,
+			                      center.x + halfSpan, center.y + height * 0.5f), 0.f, nullptr, col);
+			EERIEDrawBitmap(Rectf(center.x + halfSpan - thick * 3.f, center.y - height * 0.5f,
+			                      center.x + halfSpan, center.y - height * 0.5f + thick), 0.f, nullptr, col);
+			EERIEDrawBitmap(Rectf(center.x + halfSpan - thick * 3.f, center.y + height * 0.5f - thick,
+			                      center.x + halfSpan, center.y + height * 0.5f), 0.f, nullptr, col);
+		}
 	}
 	
 	g_secondaryInventoryHud.draw();

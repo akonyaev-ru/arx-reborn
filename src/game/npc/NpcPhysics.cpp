@@ -406,6 +406,145 @@ void applyNpcHitImpulse(Entity & npc, const Vec3f & worldDirFromAttacker, const 
 	rt.springVel = glm::clamp(rt.springVel, Vec3f(-240.f), Vec3f(240.f));
 }
 
+bool applyNpcCombatKick(Entity & npc, const Vec3f & kickDirXZ) {
+	if(!isRemasterPhysicsEnabled() || !(npc.ioflags & IO_NPC) || !npc._npcdata || &npc == entities.player()) {
+		return false;
+	}
+	if(npc.show != SHOW_FLAG_IN_SCENE || npc._npcdata->lifePool.current <= 0.f || (npc.ioflags & IO_INVULNERABILITY)) {
+		return false;
+	}
+	
+	NpcRuntimePhysics & rt = npc._npcdata->runtimePhysics;
+	const GameInstant now = g_gameTime.now();
+	const Vec3f npcBackDir = -angleToVectorXZ(npc.angle.getYaw());
+	const Vec3f dirXZ = safeNormalizeXZ(kickDirXZ, npcBackDir);
+	const bool isBossOrHeavy = (npc.scale > 1.35f || npc._npcdata->lifePool.max >= 250.f);
+	
+	// Procedural torso jolt regardless of stagger cooldown
+	applyNpcHitImpulse(npc, dirXZ, &npc.pos, isBossOrHeavy ? 14.f : 28.f, false);
+	
+	// Interrupt melee windup on regular enemies
+	if(!isBossOrHeavy) {
+		tryInterruptEnemyMeleeWindupOnHeavyProp(npc);
+	}
+	
+	// Knockback along kick vector (clamped by safe displacement inside updateNpcRuntimePhysics)
+	if(canPhysicallyDisplaceNpc(npc)) {
+		const float knock = npc_physics::computeCombatKickKnockback(isBossOrHeavy, npc.scale);
+		npc.forcedmove = clampVecLength(npc.forcedmove + dirXZ * knock, kMaxForcedMoveMagnitude);
+	}
+	
+	// Trigger full-body stagger animation when allowed (non-boss, off cooldown, not mid-spell)
+	ANIM_HANDLE * staggerAnim = npc.anims[ANIM_HIT_SHORT];
+	if(!staggerAnim) {
+		staggerAnim = npc.anims[ANIM_HIT1];
+	}
+	if(!isBossOrHeavy && staggerAnim && canPhysicallyDisplaceNpc(npc)
+	   && now >= rt.fullBodyStaggerCooldownEnd
+	   && npc.spellcast_data.castingspell == SPELL_NONE
+	   && isStandardStandingNpcAnim(npc)) {
+		AnimLayer & layer0 = npc.animlayer[0];
+		AcquireLastAnim(&npc);
+		FinishAnim(&npc, layer0.cur_anim);
+		npc.lastmove = Vec3f(0.f);
+		ANIM_Set(layer0, staggerAnim);
+		layer0.flags |= EA_FORCEPLAY | EA_STATICANIM;
+		rt.propStaggerActive = true;
+		rt.propStaggerWatchdogEnd = now + 750ms;
+		rt.fullBodyStaggerCooldownEnd = now + 1500ms;
+	}
+	
+	return true;
+}
+
+void applyNpcParryStagger(Entity & npc, const Vec3f & awayDirXZ) {
+	if(!isRemasterPhysicsEnabled() || !(npc.ioflags & IO_NPC) || !npc._npcdata || &npc == entities.player()) {
+		return;
+	}
+	if(npc.show != SHOW_FLAG_IN_SCENE || npc._npcdata->lifePool.current <= 0.f) {
+		return;
+	}
+	
+	NpcRuntimePhysics & rt = npc._npcdata->runtimePhysics;
+	const GameInstant now = g_gameTime.now();
+	const Vec3f dirXZ = safeNormalizeXZ(awayDirXZ, -angleToVectorXZ(npc.angle.getYaw()));
+	const bool isBossOrHeavy = (npc.scale > 1.35f || npc._npcdata->lifePool.max >= 250.f);
+	
+	// Open a 1.8 s Riposte vulnerability window on the parried attacker
+	rt.parryVulnerableEnd = now + 1800ms;
+	
+	// Strong deflected torso recoil + step-back
+	applyNpcHitImpulse(npc, dirXZ, &npc.pos, 32.f, true);
+	tryInterruptEnemyMeleeWindupOnHeavyProp(npc);
+	if(canPhysicallyDisplaceNpc(npc)) {
+		const float knock = isBossOrHeavy ? 14.f : 32.f;
+		npc.forcedmove = clampVecLength(npc.forcedmove + dirXZ * knock, kMaxForcedMoveMagnitude);
+	}
+	
+	ANIM_HANDLE * staggerAnim = npc.anims[ANIM_HIT_SHORT];
+	if(!staggerAnim) {
+		staggerAnim = npc.anims[ANIM_HIT1];
+	}
+	if(!isBossOrHeavy && staggerAnim && canPhysicallyDisplaceNpc(npc)
+	   && npc.spellcast_data.castingspell == SPELL_NONE) {
+		AnimLayer & layer0 = npc.animlayer[0];
+		AcquireLastAnim(&npc);
+		FinishAnim(&npc, layer0.cur_anim);
+		npc.lastmove = Vec3f(0.f);
+		ANIM_Set(layer0, staggerAnim);
+		layer0.flags |= EA_FORCEPLAY | EA_STATICANIM;
+		rt.propStaggerActive = true;
+		rt.propStaggerWatchdogEnd = now + 780ms;
+		rt.fullBodyStaggerCooldownEnd = now + 1100ms;
+	}
+}
+
+bool isNpcParryVulnerable(const Entity & npc) noexcept {
+	if(!isRemasterPhysicsEnabled() || !(npc.ioflags & IO_NPC) || !npc._npcdata) {
+		return false;
+	}
+	return g_gameTime.now() < npc._npcdata->runtimePhysics.parryVulnerableEnd;
+}
+
+bool consumeNpcParryVulnerability(Entity & npc) noexcept {
+	if(!isNpcParryVulnerable(npc)) {
+		return false;
+	}
+	npc._npcdata->runtimePhysics.parryVulnerableEnd = 0;
+	return true;
+}
+
+bool launchPropFromCombatKick(Entity & prop, const Entity & kicker, const Vec3f & kickDirXZ) {
+	if(!isRemasterPhysicsEnabled() || &prop == &kicker || &prop == g_draggedEntity || !prop.obj || !prop.obj->pbox) {
+		return false;
+	}
+	if(!(prop.ioflags & IO_MOVABLE) || (prop.ioflags & (IO_FIX | IO_GOLD | IO_NO_COLLISIONS))) {
+		return false;
+	}
+	PHYSICS_BOX_DATA & pbox = *prop.obj->pbox;
+	const float massFactor = npc_physics::estimatePropMassFactor(
+		pbox.surface, prop.weight, classifyPropMaterial(prop.material));
+	const Vec3f kickVel = npc_physics::computeCombatKickPropVelocity(kickDirXZ, massFactor);
+	if(glm::dot(kickVel, kickVel) < 1.f) {
+		return false;
+	}
+	
+	prop.no_collide = kicker.index();
+	prop.gameFlags &= ~GFLAG_NOCOMPUTATION;
+	if(pbox.active != 1) {
+		EERIE_PHYSICS_BOX_Launch(prop.obj, prop.pos, prop.angle, Vec3f(0.f));
+	} else {
+		pbox.stopcount = 0;
+	}
+	for(PhysicsParticle & particle : pbox.vert) {
+		particle.velocity = clampVecLength(particle.velocity * 0.25f + kickVel, 460.f);
+	}
+	
+	ARX_SOUND_PlayCollision(prop.material, MATERIAL_FLESH, 0.92f, 1.f, prop.pos, &prop);
+	prop.soundtime = g_gameTime.now() + 220ms;
+	return true;
+}
+
 void notifyNpcThrownObjectImpact(Entity & npc, Entity & thrownItem, const Vec3f & hitPos, const Vec3f & velocity) {
 	if(!isRemasterPhysicsEnabled() || !(npc.ioflags & IO_NPC) || !npc._npcdata) {
 		return;

@@ -294,3 +294,50 @@ void NpcPhysicsTest::combatCameraAngularSpringDampingTest() {
 	const float downPitch = npc_physics::applyClampedArxCameraPitchDeg(20.f, 2.5f);
 	CPPUNIT_ASSERT_DOUBLES_EQUAL(22.5, double(downPitch), 1e-3);
 }
+
+void NpcPhysicsTest::combatKickConeAndKnockbackTest() {
+	
+	const Vec3f pPos(0.f, 0.f, 0.f);
+	const Vec3f pFwd(0.f, 0.f, 1.f);
+	
+	// Directly ahead within range -> hits
+	CPPUNIT_ASSERT(npc_physics::isTargetInCombatKickCone(pPos, pFwd, Vec3f(10.f, -5.f, 120.f)));
+	// Slightly angled (~30 deg) within range -> hits
+	CPPUNIT_ASSERT(npc_physics::isTargetInCombatKickCone(pPos, pFwd, Vec3f(55.f, 0.f, 100.f)));
+	// Behind player -> misses
+	CPPUNIT_ASSERT(!npc_physics::isTargetInCombatKickCone(pPos, pFwd, Vec3f(0.f, 0.f, -60.f)));
+	// Too far -> misses
+	CPPUNIT_ASSERT(!npc_physics::isTargetInCombatKickCone(pPos, pFwd, Vec3f(0.f, 0.f, 240.f)));
+	// Too high/low -> misses
+	CPPUNIT_ASSERT(!npc_physics::isTargetInCombatKickCone(pPos, pFwd, Vec3f(0.f, -180.f, 90.f)));
+	
+	// Knockback & boss resistance
+	const float normalKick = npc_physics::computeCombatKickKnockback(false, 1.0f);
+	const float bossKick = npc_physics::computeCombatKickKnockback(true, 1.5f);
+	CPPUNIT_ASSERT(normalKick >= 40.f && normalKick <= 58.f);
+	CPPUNIT_ASSERT(bossKick <= 16.f);
+	
+	// Booting a wooden stool launches strongly forward with upward lift (-Y)
+	const Vec3f stoolVel = npc_physics::computeCombatKickPropVelocity(Vec3f(0.f, 0.f, 1.f), 1.8f);
+	CPPUNIT_ASSERT(stoolVel.z >= 240.f && stoolVel.z <= 460.f);
+	CPPUNIT_ASSERT(stoolVel.y <= -65.f);
+}
+
+void NpcPhysicsTest::timedParryWindowAndRiposteTest() {
+	
+	const float bareWindow = npc_physics::computeTimedParryWindowMs(false);
+	const float shieldWindow = npc_physics::computeTimedParryWindowMs(true);
+	CPPUNIT_ASSERT(bareWindow >= 240.f && bareWindow <= 280.f);
+	CPPUNIT_ASSERT(shieldWindow > bareWindow && shieldWindow <= 360.f);
+	
+	const Vec3f pPos(0.f, 0.f, 0.f);
+	const Vec3f pFwd(0.f, 0.f, 1.f);
+	// Front & angled front attacks can be parried
+	CPPUNIT_ASSERT(npc_physics::isParryFacingAttacker(pPos, pFwd, Vec3f(0.f, 0.f, 90.f)));
+	CPPUNIT_ASSERT(npc_physics::isParryFacingAttacker(pPos, pFwd, Vec3f(80.f, 0.f, 40.f)));
+	// Backstab from behind cannot be parried
+	CPPUNIT_ASSERT(!npc_physics::isParryFacingAttacker(pPos, pFwd, Vec3f(0.f, 0.f, -90.f)));
+	
+	CPPUNIT_ASSERT_DOUBLES_EQUAL(1.0, double(npc_physics::computeRiposteDamageMultiplier(false)), 1e-4);
+	CPPUNIT_ASSERT_DOUBLES_EQUAL(1.5, double(npc_physics::computeRiposteDamageMultiplier(true)), 1e-4);
+}

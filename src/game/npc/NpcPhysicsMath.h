@@ -487,6 +487,104 @@ inline void stepCombatCameraAngularSpring(Vec3f & angleDeg, Vec3f & velDegPerSec
 	return MAKEANGLE(clampedSigned);
 }
 
+// ============================================================================
+// v0.5 Combat Impact: Combat Kick [F] & Timed Parry / Riposte [V / MMB]
+// ============================================================================
+
+inline constexpr float kCombatKickRange = 175.f;
+inline constexpr float kCombatKickMinCosHalfAngle = 0.72f; // ~44 deg half-cone
+inline constexpr float kCombatKickMaxVertDelta = 115.f;
+inline constexpr float kTimedParryMinCosHalfAngle = 0.1736f; // ~80 deg half-cone (front 160 deg)
+inline constexpr float kRiposteDamageMultiplier = 1.50f;
+
+/*!
+ * Checks if a target position lies inside the player's forward combat kick cone.
+ */
+[[nodiscard]] inline bool isTargetInCombatKickCone(const Vec3f & playerPos, const Vec3f & playerFwdXZ,
+                                                   const Vec3f & targetPos,
+                                                   float maxRange = kCombatKickRange,
+                                                   float minCosHalfAngle = kCombatKickMinCosHalfAngle) noexcept {
+	if(std::abs(targetPos.y - playerPos.y) > kCombatKickMaxVertDelta) {
+		return false;
+	}
+	const float dx = targetPos.x - playerPos.x;
+	const float dz = targetPos.z - playerPos.z;
+	const float dist2 = dx * dx + dz * dz;
+	if(dist2 > maxRange * maxRange) {
+		return false;
+	}
+	if(dist2 < 100.f) {
+		return true; // Point-blank shove always connects
+	}
+	const float fwdLen2 = playerFwdXZ.x * playerFwdXZ.x + playerFwdXZ.z * playerFwdXZ.z;
+	if(fwdLen2 <= 1e-6f) {
+		return false;
+	}
+	const float invDist = 1.f / std::sqrt(dist2);
+	const float invFwd = 1.f / std::sqrt(fwdLen2);
+	const float dot = (dx * invDist) * (playerFwdXZ.x * invFwd) + (dz * invDist) * (playerFwdXZ.z * invFwd);
+	return dot >= minCosHalfAngle;
+}
+
+/*!
+ * Computes NPC knockback distance from a deliberate Combat Kick [F].
+ * Boss-scale or high-HP enemies resist full knockback while regular enemies take a crisp step-back.
+ */
+[[nodiscard]] inline float computeCombatKickKnockback(bool isBossOrHeavy, float npcScale) noexcept {
+	if(isBossOrHeavy) {
+		return 14.f;
+	}
+	const float scaleInv = 1.f / glm::clamp(npcScale, 0.75f, 1.45f);
+	return glm::clamp(48.f * scaleInv, 34.f, 58.f);
+}
+
+/*!
+ * Computes physical launch velocity for a movable prop (stool, barrel, crate, skull) booted with Combat Kick [F].
+ */
+[[nodiscard]] inline Vec3f computeCombatKickPropVelocity(const Vec3f & kickDirXZ, float massFactor) noexcept {
+	const float len2 = kickDirXZ.x * kickDirXZ.x + kickDirXZ.z * kickDirXZ.z;
+	if(len2 <= 1e-6f) {
+		return Vec3f(0.f);
+	}
+	const float invLen = 1.f / std::sqrt(len2);
+	const float invMass = 1.f / std::sqrt(glm::clamp(massFactor, 0.45f, 3.20f));
+	const float horizSpeed = glm::clamp(395.f * invMass, 220.f, 460.f);
+	const float upLift = -glm::clamp(horizSpeed * 0.28f, 65.f, 130.f);
+	return Vec3f(kickDirXZ.x * invLen * horizSpeed, upLift, kickDirXZ.z * invLen * horizSpeed);
+}
+
+/*!
+ * Returns the active timed parry window duration in milliseconds (shield grants a slightly wider window).
+ */
+[[nodiscard]] inline float computeTimedParryWindowMs(bool hasShield) noexcept {
+	return hasShield ? 330.f : 260.f;
+}
+
+/*!
+ * Validates that an incoming melee attacker is within the player's front parrying arc (~160 deg).
+ */
+[[nodiscard]] inline bool isParryFacingAttacker(const Vec3f & playerPos, const Vec3f & playerFwdXZ,
+                                                const Vec3f & attackerPos) noexcept {
+	const float dx = attackerPos.x - playerPos.x;
+	const float dz = attackerPos.z - playerPos.z;
+	const float dist2 = dx * dx + dz * dz;
+	if(dist2 < 100.f) {
+		return true;
+	}
+	const float fwdLen2 = playerFwdXZ.x * playerFwdXZ.x + playerFwdXZ.z * playerFwdXZ.z;
+	if(fwdLen2 <= 1e-6f) {
+		return false;
+	}
+	const float invDist = 1.f / std::sqrt(dist2);
+	const float invFwd = 1.f / std::sqrt(fwdLen2);
+	const float dot = (dx * invDist) * (playerFwdXZ.x * invFwd) + (dz * invDist) * (playerFwdXZ.z * invFwd);
+	return dot >= kTimedParryMinCosHalfAngle;
+}
+
+[[nodiscard]] inline float computeRiposteDamageMultiplier(bool isRiposteVulnerable) noexcept {
+	return isRiposteVulnerable ? kRiposteDamageMultiplier : 1.0f;
+}
+
 } // namespace npc_physics
 
 #endif // ARX_GAME_NPC_NPCPHYSICSMATH_H

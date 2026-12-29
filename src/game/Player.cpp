@@ -1793,6 +1793,11 @@ struct RemasterCombatFeelState {
 	GameInstant hitstopEnd = 0;
 	const ANIM_HANDLE * hitstopAnim = nullptr;
 	bool hitstopActive = false;
+	GameInstant kickCooldownEnd = 0;
+	GameInstant parryWindowStart = 0;
+	GameInstant parryWindowEnd = 0;
+	GameInstant parryCooldownEnd = 0;
+	GameInstant parryFlashEnd = 0;
 	std::array<BladeRibbonSample, 14> ribbon{};
 	size_t ribbonCount = 0;
 	const ANIM_HANDLE * ribbonAnim = nullptr;
@@ -2090,6 +2095,152 @@ void sampleAndRenderPlayerBladeRibbon() {
 		triB[1].p = s1.tip;  triB[1].color = cTip1.toRGBA();
 		triB[2].p = s1.base; triB[2].color = cBase1.toRGBA();
 		drawTriangle(mat, triB);
+	}
+}
+
+bool tryTriggerPlayerCombatKick() {
+	if(!config.input.remasterPhysics || !entities.player()) {
+		return false;
+	}
+	if(!(player.Interface & INTER_COMBATMODE) || BLOCK_PLAYER_CONTROLS || g_gameTime.isPaused()) {
+		return false;
+	}
+	if(player.lifePool.current <= 0.f || player.doingmagic != 0 || player.climbing) {
+		return false;
+	}
+	const GameInstant now = g_gameTime.now();
+	if(now < s_remasterCombat.kickCooldownEnd) {
+		return false;
+	}
+	
+	s_remasterCombat.kickCooldownEnd = now + 900ms;
+	ARX_SOUND_PlaySFX(g_snd.WHOOSH, nullptr, 0.85f);
+	s_remasterCombat.camVelDeg += Vec3f(-26.f, 5.f, 18.f);
+	s_remasterCombat.camVelDeg = glm::clamp(s_remasterCombat.camVelDeg, Vec3f(-185.f), Vec3f(185.f));
+	
+	const Vec3f feetPos = player.basePosition();
+	const Vec3f fwdXZ = angleToVectorXZ(player.angle.getYaw());
+	bool connected = false;
+	
+	for(Entity & entity : entities) {
+		if(&entity == entities.player() || entity.show != SHOW_FLAG_IN_SCENE) {
+			continue;
+		}
+		if((entity.ioflags & IO_NPC) && entity._npcdata && entity._npcdata->lifePool.current > 0.f) {
+			if(!npc_physics::isTargetInCombatKickCone(feetPos, fwdXZ, entity.pos)) {
+				continue;
+			}
+			if(applyNpcCombatKick(entity, fwdXZ)) {
+				Vec3f hitPos = entity.pos + Vec3f(0.f, -85.f, 0.f);
+				ARX_SOUND_PlayCollision("flesh", "leather", 0.92f, 0.95f, hitPos, entities.player());
+				ParticleSparkSpawn(hitPos, 8, Color::rgb(0.85f, 0.78f, 0.62f).toRGB());
+				damageNpc(entity, 3.f, entities.player(), nullptr, DAMAGE_TYPE_GENERIC, &hitPos);
+				connected = true;
+			}
+		} else if((entity.ioflags & IO_ITEM) && (entity.ioflags & IO_MOVABLE) && entity.obj && entity.obj->pbox) {
+			if(!npc_physics::isTargetInCombatKickCone(feetPos, fwdXZ, entity.pos)) {
+				continue;
+			}
+			if(launchPropFromCombatKick(entity, *entities.player(), fwdXZ)) {
+				ParticleSparkSpawn(entity.pos + Vec3f(0.f, -15.f, 0.f), 6, Color::rgb(0.75f, 0.68f, 0.52f).toRGB());
+				connected = true;
+			}
+		}
+	}
+	
+	if(connected) {
+		s_remasterCombat.camVelDeg += Vec3f(22.f, -4.f, -10.f);
+		s_remasterCombat.camVelDeg = glm::clamp(s_remasterCombat.camVelDeg, Vec3f(-185.f), Vec3f(185.f));
+		notifyPlayerCombatImpact(8.f, false, false);
+	}
+	return true;
+}
+
+bool tryTriggerPlayerTimedParry() {
+	if(!config.input.remasterPhysics || !entities.player()) {
+		return false;
+	}
+	if(!(player.Interface & INTER_COMBATMODE) || BLOCK_PLAYER_CONTROLS || g_gameTime.isPaused()) {
+		return false;
+	}
+	if(player.lifePool.current <= 0.f || player.doingmagic != 0 || player.climbing) {
+		return false;
+	}
+	if(ARX_EQUIPMENT_GetPlayerWeaponType() == WEAPON_BOW) {
+		return false;
+	}
+	const GameInstant now = g_gameTime.now();
+	if(now < s_remasterCombat.parryCooldownEnd) {
+		return false;
+	}
+	
+	const bool hasShield = (entities.get(player.equiped[EQUIP_SLOT_SHIELD]) != nullptr);
+	const int windowMs = int(std::lround(npc_physics::computeTimedParryWindowMs(hasShield)));
+	s_remasterCombat.parryWindowStart = now;
+	s_remasterCombat.parryWindowEnd = now + std::chrono::milliseconds(windowMs);
+	s_remasterCombat.parryCooldownEnd = now + 820ms;
+	
+	// Crisp inward steel-guard camera snap & quick air flick
+	s_remasterCombat.camVelDeg += Vec3f(-14.f, -12.f, -24.f);
+	s_remasterCombat.camVelDeg = glm::clamp(s_remasterCombat.camVelDeg, Vec3f(-185.f), Vec3f(185.f));
+	ARX_SOUND_PlaySFX(g_snd.WHOOSH, nullptr, 1.35f);
+	return true;
+}
+
+bool tryConsumePlayerTimedParry(Entity * attacker, const Vec3f * hitPos) {
+	if(!config.input.remasterPhysics || !attacker || !entities.player()) {
+		return false;
+	}
+	const GameInstant now = g_gameTime.now();
+	if(now >= s_remasterCombat.parryWindowEnd) {
+		return false;
+	}
+	const Vec3f feetPos = player.basePosition();
+	const Vec3f fwdXZ = angleToVectorXZ(player.angle.getYaw());
+	if(!npc_physics::isParryFacingAttacker(feetPos, fwdXZ, attacker->pos)) {
+		return false;
+	}
+	
+	// Consume parry window and grant rapid follow-up cooldown for multi-enemy defense
+	s_remasterCombat.parryWindowEnd = 0;
+	s_remasterCombat.parryCooldownEnd = now + 320ms;
+	s_remasterCombat.parryFlashEnd = now + 380ms;
+	
+	const Vec3f awayDir = attacker->pos - feetPos;
+	applyNpcParryStagger(*attacker, awayDir);
+	
+	const Vec3f sparkPos = hitPos
+		? *hitPos
+		: (player.pos + fwdXZ * 55.f + Vec3f(0.f, 15.f, 0.f));
+	ParticleSparkSpawn(sparkPos, 28, Color::rgb(1.f, 0.90f, 0.55f).toRGB());
+	ARX_SOUND_PlayCollision("metal", "metal", 1.f, 1.15f, sparkPos, attacker);
+	
+	// Crisp metallic clash recoil + local weapon hitstop
+	s_remasterCombat.camVelDeg += Vec3f(-24.f, 16.f, 26.f);
+	s_remasterCombat.camVelDeg = glm::clamp(s_remasterCombat.camVelDeg, Vec3f(-185.f), Vec3f(185.f));
+	notifyPlayerCombatImpact(0.f, true, true);
+	
+	const bool isRu = (config.interface.language.compare(0, 2, "ru") == 0);
+	notification_add(isRu ? "Парирование!" : "Parry!");
+	return true;
+}
+
+void getPlayerParryHudState(float & activeRatio, float & successFlashRatio) noexcept {
+	activeRatio = 0.f;
+	successFlashRatio = 0.f;
+	if(!config.input.remasterPhysics) {
+		return;
+	}
+	const GameInstant now = g_gameTime.now();
+	if(now < s_remasterCombat.parryWindowEnd && s_remasterCombat.parryWindowEnd > s_remasterCombat.parryWindowStart) {
+		const float total = toMsf(s_remasterCombat.parryWindowEnd - s_remasterCombat.parryWindowStart);
+		const float rem = toMsf(s_remasterCombat.parryWindowEnd - now);
+		if(total > 1.f) {
+			activeRatio = glm::clamp(rem / total, 0.f, 1.f);
+		}
+	}
+	if(now < s_remasterCombat.parryFlashEnd) {
+		successFlashRatio = glm::clamp(toMsf(s_remasterCombat.parryFlashEnd - now) / 380.f, 0.f, 1.f);
 	}
 }
 

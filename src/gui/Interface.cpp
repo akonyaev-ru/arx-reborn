@@ -1238,6 +1238,18 @@ void ArxGame::managePlayerControls() {
 		ARX_INTERFACE_setCombatMode(COMBAT_MODE_OFF);
 	}
 	
+	// v0.5 Combat Impact: Kick [F] & Timed Parry [V / Middle Mouse] while in Combat Mode
+	if((player.Interface & INTER_COMBATMODE) && config.input.remasterPhysics
+	   && !BLOCK_PLAYER_CONTROLS && !g_gameTime.isPaused()) {
+		if(GInput->isKeyPressedNowPressed(Keyboard::Key_F)) {
+			tryTriggerPlayerCombatKick();
+		}
+		if(GInput->isKeyPressedNowPressed(Keyboard::Key_V)
+		   || GInput->getMouseButtonNowPressed(Mouse::Button_2)) {
+			tryTriggerPlayerTimedParry();
+		}
+	}
+	
 	// Checks INVENTORY Key Status.
 	if(GInput->actionNowPressed(CONTROLS_CUST_INVENTORY)) {
 		

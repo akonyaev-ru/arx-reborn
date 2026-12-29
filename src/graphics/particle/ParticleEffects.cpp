@@ -999,8 +999,92 @@ void TreatBackgroundActions() {
 				}
 			}
 			
+			// v0.5 Atmosphere: delicate buoyant embers rising in torch/brazier heat convection
+			if(config.video.remasterGraphics && ParticleCount < 950
+			   && dist < square(680.f) && Random::getf() < light.ex_frequency * 0.045f) {
+				PARTICLE_DEF * pd = createParticle(true);
+				if(pd) {
+					const float ang = Random::getf(0.f, glm::two_pi<float>());
+					const float rad = Random::getf(2.f, std::max(6.f, light.ex_radius * 0.9f));
+					pd->ov = light.pos + Vec3f(std::cos(ang) * rad, Random::getf(-12.f, 4.f), std::sin(ang) * rad);
+					pd->move = Vec3f(Random::getf(-8.5f, 8.5f), Random::getf(-34.f, -18.f), Random::getf(-8.5f, 8.5f));
+					pd->size = Random::getf(1.05f, 1.85f);
+					pd->sizeDelta = -0.65f;
+					pd->duration = std::chrono::milliseconds(Random::get(1350, 2250));
+					pd->tc = g_particleTextures.fire2;
+					pd->m_flags |= PARTICLE_GOLDRAIN | DISSIPATING;
+					pd->rgb = Color3f(1.0f, Random::getf(0.48f, 0.68f), Random::getf(0.10f, 0.22f));
+				}
+			}
+			
 		}
 		
+	}
+	
+	// v0.5 Atmosphere: subtle light-catching dungeon dust motes around nearby lights & player's lit torch
+	if(config.video.remasterGraphics && !g_gameTime.isPaused() && ParticleCount < 900) {
+		static float s_dustSpawnAccum = 0.f;
+		const float dtMs = glm::clamp(toMsf(g_gameTime.lastFrameDuration()), 0.f, 100.f);
+		s_dustSpawnAccum += dtMs * 0.0085f; // ~8.5 motes/sec total across nearby scene lights (frame-rate independent)
+		const int maxSpawns = std::min(3, int(s_dustSpawnAccum));
+		if(maxSpawns > 0) {
+			s_dustSpawnAccum -= float(maxSpawns);
+			
+			// Collect up to 6 active lights within 480 units of camera
+			const EERIE_LIGHT * nearLights[6];
+			size_t nearCount = 0;
+			constexpr float kMaxDustLightDist2 = 480.f * 480.f;
+			for(const EERIE_LIGHT & light : g_staticLights) {
+				if(!light.m_ignitionStatus || !light.m_exists) {
+					continue;
+				}
+				const float d2 = arx::distance2(light.pos, g_camera->m_pos);
+				if(d2 < kMaxDustLightDist2) {
+					nearLights[nearCount++] = &light;
+					if(nearCount == 6) {
+						break;
+					}
+				}
+			}
+			
+			for(int s = 0; s < maxSpawns; s++) {
+				Vec3f anchorPos(0.f);
+				Color3f tint(0.24f, 0.20f, 0.14f);
+				bool hasAnchor = false;
+				
+				if(nearCount > 0 && (!player.torch || Random::getf() < 0.72f)) {
+					const EERIE_LIGHT * src = nearLights[Random::getu(0u, unsigned(nearCount - 1))];
+					anchorPos = src->pos;
+					tint = Color3f(glm::clamp(src->rgb.r * 0.28f + 0.06f, 0.06f, 0.34f),
+					               glm::clamp(src->rgb.g * 0.26f + 0.05f, 0.05f, 0.30f),
+					               glm::clamp(src->rgb.b * 0.24f + 0.04f, 0.04f, 0.28f));
+					hasAnchor = true;
+				} else if(player.torch) {
+					anchorPos = g_camera->m_pos + angleToVectorXZ(g_camera->angle.getYaw()) * 110.f;
+					tint = Color3f(0.28f, 0.21f, 0.12f);
+					hasAnchor = true;
+				}
+				
+				if(!hasAnchor) {
+					continue;
+				}
+				
+				PARTICLE_DEF * pd = createParticle(true);
+				if(pd) {
+					const float ang = Random::getf(0.f, glm::two_pi<float>());
+					const float rad = Random::getf(24.f, 160.f);
+					pd->ov = anchorPos + Vec3f(std::cos(ang) * rad, Random::getf(-75.f, 85.f), std::sin(ang) * rad);
+					pd->move = Vec3f(Random::getf(-4.2f, 4.2f), Random::getf(-3.6f, 1.4f), Random::getf(-4.2f, 4.2f));
+					pd->size = Random::getf(0.9f, 1.65f);
+					pd->sizeDelta = -0.15f;
+					pd->duration = std::chrono::milliseconds(Random::get(2600, 4200));
+					pd->tc = g_particleTextures.healing ? g_particleTextures.healing : g_particleTextures.fire2;
+					pd->m_flags |= DISSIPATING | ROTATING;
+					pd->m_rotation = Random::getf(-0.04f, 0.04f);
+					pd->rgb = tint;
+				}
+			}
+		}
 	}
 	
 }

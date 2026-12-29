@@ -536,13 +536,27 @@ float ARX_EQUIPMENT_ComputeDamages(Entity * io_source, Entity * io_target, float
 	float dmgs = damages * backstab;
 	dmgs -= dmgs * absorb * 0.01f;
 	
+	// v0.5 Timed Parry: deflect incoming front-arc NPC melee strike cleanly with zero damage/durability wear
+	if(io_target == entities.player() && io_source && (io_source->ioflags & IO_NPC)
+	   && tryConsumePlayerTimedParry(io_source, position)) {
+		return 0.f;
+	}
+	
+	// v0.5 Riposte counter-attack bonus against a freshly parried enemy
+	bool isRiposte = false;
+	if(io_source == entities.player() && io_target && (io_target->ioflags & IO_NPC)
+	   && consumeNpcParryVulnerability(*io_target)) {
+		dmgs *= npc_physics::computeRiposteDamageMultiplier(true);
+		isRiposte = true;
+	}
+	
 	Vec3f pos = io_target->pos;
 	float power = std::min(1.f, dmgs * 0.05f) * 0.1f + 0.9f;
 	
 	ARX_SOUND_PlayCollision(amat, wmat, power, 1.f, pos, io_source);
 	
 	float chance = 100.f - (ac - attack);
-	if(Random::getf(0.f, 100.f) > chance) {
+	if(!isRiposte && Random::getf(0.f, 100.f) > chance) {
 		if(io_target && (io_target->ioflags & IO_NPC) && io_target != entities.player() && io_source) {
 			Vec3f hitDir = io_target->pos - io_source->pos;
 			applyNpcHitImpulse(*io_target, hitDir, position ? position : &io_target->pos, std::max(dmgs, 6.f), true);
@@ -561,8 +575,13 @@ float ARX_EQUIPMENT_ComputeDamages(Entity * io_source, Entity * io_target, float
 			dmgs *= 1.5f;
 		}
 		
+		if(isRiposte) {
+			Vec3f sparkPos = position ? *position : (io_target->pos + Vec3f(0.f, -95.f, 0.f));
+			ParticleSparkSpawn(sparkPos, 22, Color::rgb(1.f, 0.85f, 0.35f).toRGB());
+		}
+		
 		if(io_source == entities.player() && io_target != entities.player()) {
-			notifyPlayerCombatImpact(dmgs, false, critical);
+			notifyPlayerCombatImpact(dmgs, false, critical || isRiposte);
 		}
 		
 		if(io_target == entities.player()) {
