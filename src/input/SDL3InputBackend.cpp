@@ -51,10 +51,6 @@ SDL3InputBackend::SDL3InputBackend(SDL3Window * window)
 	, m_gamepadId(0)
 	, m_lastUpdateNs(SDL_GetTicksNS())
 	, m_gamepadActive(false)
-	, m_gamepadWheelHeld(false)
-	, m_gamepadWheelAxis(0.f)
-	, m_gamepadWheelPrecastPressed(false)
-	, m_gamepadWheelPageDelta(0)
 	, m_gpRtDown(false)
 	, m_gpLtDown(false)
 	, m_gpSouthClickDown(false)
@@ -351,10 +347,6 @@ void SDL3InputBackend::closeGamepad() {
 		m_gamepadId = 0;
 	}
 	m_gamepadActive = false;
-	m_gamepadWheelHeld = false;
-	m_gamepadWheelAxis = Vec2f(0.f);
-	m_gamepadWheelPrecastPressed = false;
-	m_gamepadWheelPageDelta = 0;
 	std::fill_n(gamepadKeyStates, std::size(gamepadKeyStates), false);
 }
 
@@ -414,28 +406,19 @@ void SDL3InputBackend::updateGamepad(float dtSec) {
 		m_gamepadActive = true;
 	}
 	
-	m_gamepadWheelHeld = lb;
-	if(m_gamepadWheelHeld) {
-		// While Magic Wheel is held, right stick (or left stick fallback) picks the spell slice
-		m_gamepadWheelAxis = (glm::dot(right, right) >= glm::dot(left, left)) ? right : left;
-	} else {
-		m_gamepadWheelAxis = Vec2f(0.f);
-	}
-	
 	auto setKey = [&](Keyboard::Key k, bool pressed) {
 		gamepadKeyStates[k - Keyboard::KeyBase] = pressed;
 	};
 	
-	// Left stick -> WASD locomotion (paused while aiming wheel with left stick)
-	if(!m_gamepadWheelHeld) {
-		setKey(Keyboard::Key_W, left.y < -0.22f);
-		setKey(Keyboard::Key_S, left.y > 0.22f);
-		setKey(Keyboard::Key_A, left.x < -0.22f);
-		setKey(Keyboard::Key_D, left.x > 0.22f);
-	}
+	// Left stick -> WASD locomotion
+	setKey(Keyboard::Key_W, left.y < -0.22f);
+	setKey(Keyboard::Key_S, left.y > 0.22f);
+	setKey(Keyboard::Key_A, left.x < -0.22f);
+	setKey(Keyboard::Key_D, left.x > 0.22f);
 	
-	// Right stick -> smooth FPS camera look in relative mode, or virtual cursor in menus/inventory
-	if(!m_gamepadWheelHeld && glm::dot(right, right) > 1e-5f) {
+	// Right stick -> smooth FPS camera look (or rune drawing while holding LB) in relative mode,
+	// or smooth virtual cursor in menus/inventory/book
+	if(glm::dot(right, right) > 1e-5f) {
 		if(m_mouseRelativeMode) {
 			const Vec2f camDelta = gamepad_math::computeGamepadCameraDelta(right, dtSec, 940.f, 700.f);
 			cursorRelAccum += camDelta;
@@ -460,49 +443,36 @@ void SDL3InputBackend::updateGamepad(float dtSec) {
 	setGamepadVirtualButton(Mouse::Button_0, rt > 0.38f, m_gpRtDown);
 	if(m_mouseRelativeMode) {
 		// In mouselook / combat: South = Jump, East = Crouch, LT = Parry, West = Kick/Use
-		setKey(Keyboard::Key_Spacebar, bSouth && !m_gamepadWheelHeld);
-		setKey(Keyboard::Key_C, bEast && !m_gamepadWheelHeld);
-		setKey(Keyboard::Key_F, bWest && !m_gamepadWheelHeld);
-		setKey(Keyboard::Key_V, lt > 0.38f && !m_gamepadWheelHeld);
+		setKey(Keyboard::Key_Spacebar, bSouth);
+		setKey(Keyboard::Key_C, bEast);
+		setKey(Keyboard::Key_F, bWest);
+		setKey(Keyboard::Key_V, lt > 0.38f);
 		setGamepadVirtualButton(Mouse::Button_0, false, m_gpSouthClickDown);
 		setGamepadVirtualButton(Mouse::Button_1, false, m_gpLtDown);
 	} else {
 		// In menus / inventory / free cursor: South = Left Click, LT = Right Click, East = Escape, West = Sort [R]
-		setGamepadVirtualButton(Mouse::Button_0, bSouth && !m_gamepadWheelHeld, m_gpSouthClickDown);
-		setGamepadVirtualButton(Mouse::Button_1, lt > 0.38f && !m_gamepadWheelHeld, m_gpLtDown);
-		setKey(Keyboard::Key_Escape, bEast && !m_gamepadWheelHeld);
-		setKey(Keyboard::Key_R, bWest && !m_gamepadWheelHeld);
+		setGamepadVirtualButton(Mouse::Button_0, bSouth, m_gpSouthClickDown);
+		setGamepadVirtualButton(Mouse::Button_1, lt > 0.38f, m_gpLtDown);
+		setKey(Keyboard::Key_Escape, bEast);
+		setKey(Keyboard::Key_R, bWest);
 	}
 	
 	// R3 toggles mouselook / free-cursor cleanly for looting & inventory on couch/Deck
 	setGamepadVirtualButton(Mouse::Button_1, bR3, m_gpR3ClickDown);
 	
-	// Universal gameplay buttons
-	setKey(Keyboard::Key_Tab, rb && !m_gamepadWheelHeld);       // Draw / Sheathe Weapon
-	setKey(Keyboard::Key_T, bNorth && !m_gamepadWheelHeld);     // Torch
-	setKey(Keyboard::Key_LeftAlt, bL3 && !m_gamepadWheelHeld);  // [Alt] Loot Highlight
-	setKey(Keyboard::Key_I, bBack && !m_gamepadWheelHeld);      // Inventory
+	// Universal gameplay buttons (LB = authentic Magic Mode for drawing runes with the right stick!)
+	setKey(Keyboard::Key_LeftCtrl, lb);         // Magic Mode (draw runes in mid-air!)
+	setKey(Keyboard::Key_Tab, rb);              // Draw / Sheathe Weapon
+	setKey(Keyboard::Key_T, bNorth);            // Torch
+	setKey(Keyboard::Key_LeftAlt, bL3);         // [Alt] Loot Highlight
+	setKey(Keyboard::Key_I, bBack);             // Inventory
 	if(bStart) {
-		setKey(Keyboard::Key_Escape, true);                     // Pause Menu
+		setKey(Keyboard::Key_Escape, true);     // Pause Menu
 	}
-	if(!m_gamepadWheelHeld) {
-		setKey(Keyboard::Key_1, dUp);                           // Precast 1
-		setKey(Keyboard::Key_2, dLeft);                         // Precast 2
-		setKey(Keyboard::Key_3, dRight);                        // Precast 3
-		setKey(Keyboard::Key_H, dDown);                         // Drink Health Potion
-	}
-}
-
-bool SDL3InputBackend::consumeGamepadWheelPrecastPress() {
-	const bool v = m_gamepadWheelPrecastPressed;
-	m_gamepadWheelPrecastPressed = false;
-	return v;
-}
-
-int SDL3InputBackend::consumeGamepadWheelPageDelta() {
-	const int d = m_gamepadWheelPageDelta;
-	m_gamepadWheelPageDelta = 0;
-	return d;
+	setKey(Keyboard::Key_1, dUp);               // Precast 1
+	setKey(Keyboard::Key_2, dLeft);             // Precast 2
+	setKey(Keyboard::Key_3, dRight);            // Precast 3
+	setKey(Keyboard::Key_H, dDown);             // Drink Health Potion
 }
 
 void SDL3InputBackend::rumbleGamepad(float lowFreq, float highFreq, u32 durationMs) {
@@ -753,15 +723,6 @@ void SDL3InputBackend::onEvent(const SDL_Event & event) {
 		
 		case SDL_EVENT_GAMEPAD_BUTTON_DOWN: {
 			m_gamepadActive = true;
-			if(m_gamepadWheelHeld) {
-				if(event.gbutton.button == SDL_GAMEPAD_BUTTON_WEST) {
-					m_gamepadWheelPrecastPressed = true;
-				} else if(event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
-					m_gamepadWheelPageDelta += 1;
-				} else if(event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_LEFT) {
-					m_gamepadWheelPageDelta -= 1;
-				}
-			}
 			break;
 		}
 		

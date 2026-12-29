@@ -190,7 +190,6 @@ constexpr const ActionKey actions[NUM_ACTION_KEY] = {
 	ActionKey(Keyboard::Key_ScrollLock, Keyboard::Key_Backslash), // DEBUG
 	ActionKey(Keyboard::Key_F), // KICK (combat mode)
 	ActionKey(Keyboard::Key_V, Mouse::Button_2), // PARRY (combat mode)
-	ActionKey(Keyboard::Key_Z), // MAGIC_WHEEL (radial quick-cast wheel)
 };
 
 } // namespace Default
@@ -339,7 +338,6 @@ constexpr const std::string_view actions[NUM_ACTION_KEY] = {
 	"debug",
 	"combat_kick",
 	"combat_parry",
-	"magic_wheel",
 };
 
 // Misc options

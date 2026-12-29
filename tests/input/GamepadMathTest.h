@@ -19,15 +19,13 @@ class GamepadMathTest final : public CppUnit::TestFixture {
 	
 	CPPUNIT_TEST_SUITE(GamepadMathTest);
 	CPPUNIT_TEST(radialDeadzoneResponseTest);
-	CPPUNIT_TEST(radialWheelSliceAndSlotTest);
-	CPPUNIT_TEST(magicWheelPaginationAndCameraInvarianceTest);
+	CPPUNIT_TEST(cameraDeltaFrameRateInvarianceTest);
 	CPPUNIT_TEST_SUITE_END();
 	
 public:
 	
 	void radialDeadzoneResponseTest();
-	void radialWheelSliceAndSlotTest();
-	void magicWheelPaginationAndCameraInvarianceTest();
+	void cameraDeltaFrameRateInvarianceTest();
 	
 };
 

@@ -59,10 +59,6 @@ public:
 	// Gamepad (optional; implemented by SDL3InputBackend)
 	virtual bool isGamepadConnected() const { return false; }
 	virtual bool isGamepadActive() const { return false; }
-	virtual bool isGamepadWheelHeld() const { return false; }
-	virtual Vec2f getGamepadWheelAxis() const { return Vec2f(0.f); }
-	virtual bool consumeGamepadWheelPrecastPress() { return false; }
-	virtual int consumeGamepadWheelPageDelta() { return 0; }
 	virtual void rumbleGamepad(float lowFreq, float highFreq, u32 durationMs) {
 		ARX_UNUSED(lowFreq);
 		ARX_UNUSED(highFreq);

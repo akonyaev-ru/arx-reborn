@@ -152,10 +152,6 @@ public:
 	// Gamepad (SDL3 native Xbox / PlayStation / Steam Deck support)
 	bool isGamepadConnected() const;
 	bool isGamepadActive() const;
-	bool isGamepadWheelHeld() const;
-	Vec2f getGamepadWheelAxis() const;
-	bool consumeGamepadWheelPrecastPress();
-	int consumeGamepadWheelPageDelta();
 	void rumbleGamepad(float lowFreq, float highFreq, u32 durationMs);
 	
 	/*!

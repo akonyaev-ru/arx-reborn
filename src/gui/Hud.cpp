@@ -57,7 +57,6 @@
 #include "gui/hud/HudCommon.h"
 #include "gui/hud/PlayerInventory.h"
 #include "gui/hud/RemasterQoL.h"
-#include "gui/hud/MagicWheel.h"
 #include "gui/hud/SecondaryInventory.h"
 
 #include "input/Input.h"
@@ -1909,8 +1908,6 @@ void HudRoot::draw() {
 	activeSpellsGui.update(hudSlider);
 	activeSpellsGui.updateInput(mousePos);
 	activeSpellsGui.draw();
-	
-	g_magicWheelGui.updateAndDraw();
 	
 }
 
