@@ -1017,6 +1017,8 @@ set(GRAPHICS_SOURCES
 	src/graphics/Renderer.cpp
 	src/graphics/RenderBatcher.cpp
 	src/graphics/data/FTL.cpp
+	src/graphics/data/GlbMesh.cpp
+	src/graphics/data/GlbMeshParser.cpp
 	src/graphics/data/Mesh.cpp
 	src/graphics/data/MeshManipulation.cpp
 	src/graphics/data/TextureContainer.cpp

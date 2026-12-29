@@ -1137,10 +1137,14 @@ void ComputePortalVertexBuffer() {
 					continue;
 				}
 				
+				const ColorRGBA c0 = (poly.type & POLY_GLOW) ? Color::white.toRGBA() : poly.v[0].color;
+				const ColorRGBA c1 = (poly.type & POLY_GLOW) ? Color::white.toRGBA() : poly.v[1].color;
+				const ColorRGBA c2 = (poly.type & POLY_GLOW) ? Color::white.toRGBA() : poly.v[2].color;
+				
 				vertex->p.x = poly.v[0].p.x;
 				vertex->p.y = poly.v[0].p.y;
 				vertex->p.z = poly.v[0].p.z;
-				vertex->color = poly.v[0].color;
+				vertex->color = c0;
 				vertex->uv = poly.v[0].uv + texture->hd;
 				vertex->norm = poly.nrml[0];
 				vertex++;
@@ -1149,7 +1153,7 @@ void ComputePortalVertexBuffer() {
 				vertex->p.x = poly.v[1].p.x;
 				vertex->p.y = poly.v[1].p.y;
 				vertex->p.z = poly.v[1].p.z;
-				vertex->color = poly.v[1].color;
+				vertex->color = c1;
 				vertex->uv = poly.v[1].uv + texture->hd;
 				vertex->norm = poly.nrml[1];
 				vertex++;
@@ -1158,17 +1162,18 @@ void ComputePortalVertexBuffer() {
 				vertex->p.x = poly.v[2].p.x;
 				vertex->p.y = poly.v[2].p.y;
 				vertex->p.z = poly.v[2].p.z;
-				vertex->color = poly.v[2].color;
+				vertex->color = c2;
 				vertex->uv = poly.v[2].uv + texture->hd;
 				vertex->norm = poly.nrml[2];
 				vertex++;
 				poly.uslInd[2] = index++;
 				
 				if(poly.type & POLY_QUAD) {
+					const ColorRGBA c3 = (poly.type & POLY_GLOW) ? Color::white.toRGBA() : poly.v[3].color;
 					vertex->p.x = poly.v[3].p.x;
 					vertex->p.y = poly.v[3].p.y;
 					vertex->p.z = poly.v[3].p.z;
-					vertex->color = poly.v[3].color;
+					vertex->color = c3;
 					vertex->uv = poly.v[3].uv + texture->hd;
 					vertex->norm = poly.nrml[3];
 					vertex++;

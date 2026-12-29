@@ -1214,7 +1214,17 @@ static void ARX_PORTALS_Frustrum_RenderRoomTCullSoft(RoomHandle roomIndex, const
 		return;
 	}
 	
-	SMY_VERTEX * pMyVertex = room.pVertexBuffer->lock(NoOverwrite);
+	static std::vector<u8> s_roomColorDirty;
+	const size_t roomIdx = size_t(roomIndex);
+	if(s_roomColorDirty.size() <= roomIdx) {
+		s_roomColorDirty.resize(roomIdx + 1, 0);
+	}
+	const bool gpuLit = GRenderer->usesGpuDynamicLighting();
+	const bool fastImmutableRoom = gpuLit && !player.m_improve && (s_roomColorDirty[roomIdx] == 0);
+	SMY_VERTEX * pMyVertex = fastImmutableRoom ? nullptr : room.pVertexBuffer->lock(NoOverwrite);
+	if(!fastImmutableRoom) {
+		s_roomColorDirty[roomIdx] = (!gpuLit || player.m_improve) ? 1 : 0;
+	}
 	
 	for(const EP_DATA & epd : room.epdata) {
 		
@@ -1287,11 +1297,15 @@ static void ARX_PORTALS_Frustrum_RenderRoomTCullSoft(RoomHandle roomIndex, const
 			indexCount += 3;
 		}
 		
-		SMY_VERTEX * vertices = &pMyVertex[roomMat.vertexOffset];
-		
 		if(!player.m_improve) { // Normal View...
 			
-			if(ep->type & POLY_GLOW) {
+			if(fastImmutableRoom) {
+				// Keep ep->color updated on CPU for GetColorz() stealth mechanics without touching persistent GPU VB!
+				if(!(ep->type & (POLY_GLOW | POLY_TRANS))) {
+					ApplyTileLights(ep, epd.tile);
+				}
+			} else if(ep->type & POLY_GLOW) {
+				SMY_VERTEX * vertices = &pMyVertex[roomMat.vertexOffset];
 				vertices[ep->uslInd[0]].color = Color::white.toRGBA();
 				vertices[ep->uslInd[1]].color = Color::white.toRGBA();
 				vertices[ep->uslInd[2]].color = Color::white.toRGBA();
@@ -1301,7 +1315,8 @@ static void ARX_PORTALS_Frustrum_RenderRoomTCullSoft(RoomHandle roomIndex, const
 			} else  if(!(ep->type & POLY_TRANS)) {
 				// Always update ep->color on CPU so GetColorz() stealth mechanics remain 100% identical
 				ApplyTileLights(ep, epd.tile);
-				if(GRenderer->usesGpuDynamicLighting()) {
+				SMY_VERTEX * vertices = &pMyVertex[roomMat.vertexOffset];
+				if(gpuLit) {
 					// Send pure static .llf light to GPU; dynamic lights are evaluated per-pixel in linear HDR
 					vertices[ep->uslInd[0]].color = ep->v[0].color;
 					vertices[ep->uslInd[1]].color = ep->v[1].color;
@@ -1351,6 +1366,7 @@ static void ARX_PORTALS_Frustrum_RenderRoomTCullSoft(RoomHandle roomIndex, const
 			if(!valid) {
 				continue;
 			}
+			SMY_VERTEX * vertices = &pMyVertex[roomMat.vertexOffset];
 			vertices[ep->uslInd[0]].color = ep->color[0];
 			vertices[ep->uslInd[1]].color = ep->color[1];
 			vertices[ep->uslInd[2]].color = ep->color[2];
@@ -1361,18 +1377,26 @@ static void ARX_PORTALS_Frustrum_RenderRoomTCullSoft(RoomHandle roomIndex, const
 		}
 		
 		if(ep->type & POLY_LAVA) {
+			if(!pMyVertex) {
+				pMyVertex = room.pVertexBuffer->lock(NoOverwrite);
+			}
 			float uvScroll = timeWaveSaw(g_gameTime.now(), 12s);
-			ManageLava_VertexBuffer(ep, uvScroll, vertices);
+			ManageLava_VertexBuffer(ep, uvScroll, &pMyVertex[roomMat.vertexOffset]);
 			vPolyLava.push_back(ep);
 		} else if(ep->type & POLY_WATER) {
+			if(!pMyVertex) {
+				pMyVertex = room.pVertexBuffer->lock(NoOverwrite);
+			}
 			float uvScroll = timeWaveSaw(g_gameTime.now(), 1s);
-			ManageWater_VertexBuffer(ep, uvScroll, vertices);
+			ManageWater_VertexBuffer(ep, uvScroll, &pMyVertex[roomMat.vertexOffset]);
 			vPolyWater.push_back(ep);
 		}
 		
 	}
 	
-	room.pVertexBuffer->unlock();
+	if(pMyVertex) {
+		room.pVertexBuffer->unlock();
+	}
 	
 }
 

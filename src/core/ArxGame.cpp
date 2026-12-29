@@ -629,6 +629,7 @@ static void setCliRemasterPhysics(int enabled) {
 ARX_PROGRAM_OPTION_ARG("remaster-physics", "", "Override remaster NPC physics & reactions (0 or 1)", &setCliRemasterPhysics, "BOOL")
 
 static bool g_sandboxNpcScene = false;
+static bool g_sandboxWeaponsShowcase = false;
 static void enableSandboxNpcScene() {
 	g_sandboxNpcScene = true;
 	if(g_areaToLoad == AreaId(10)) {
@@ -636,7 +637,12 @@ static void enableSandboxNpcScene() {
 	}
 	skipLogo();
 }
+static void enableSandboxWeaponsShowcase() {
+	g_sandboxWeaponsShowcase = true;
+	enableSandboxNpcScene();
+}
 ARX_PROGRAM_OPTION("sandbox-npc", "", "Start an interactive playable NPC physics & animation showcase scene", &enableSandboxNpcScene)
+ARX_PROGRAM_OPTION("sandbox-weapons", "", "Start 1st-person weapon, shield, barrel & potion 3D showcase", &enableSandboxWeaponsShowcase)
 
 static void setupInteractiveNpcSandbox() {
 	const Vec3f startFeet = player.basePosition();
@@ -810,6 +816,42 @@ static void setupInteractiveNpcSandbox() {
 			lord->physics.cyl = getEntityCylinder(*lord);
 			resetNpcRuntimePhysics(*lord);
 		}
+	}
+	
+	if(g_sandboxWeaponsShowcase) {
+		if(Entity * shield = AddItem("graph/obj3d/interactive/items/armor/shield_metal/shield_metal")) {
+			shield->scriptload = 1;
+			SendInitScriptEvent(shield);
+			giveToPlayer(shield);
+			ARX_EQUIPMENT_Equip(entities.player(), shield);
+		}
+		Vec3f showcasePos;
+		if(snapFloor(startFeet + fwd * 145.f - right * 46.f, showcasePos)) {
+			if(Entity * barrel = AddFix("graph/obj3d/interactive/fix_inter/barrel/barrel", -1, IO_IMMEDIATELOAD)) {
+				barrel->scriptload = 1;
+				SendInitScriptEvent(barrel);
+				barrel->show = SHOW_FLAG_IN_SCENE;
+				barrel->pos = barrel->initpos = showcasePos;
+			}
+		}
+		if(snapFloor(startFeet + fwd * 92.f - right * 24.f, showcasePos)) {
+			if(Entity * pot = AddItem("graph/obj3d/interactive/items/magic/potion_life/potion_life")) {
+				pot->scriptload = 1;
+				SendInitScriptEvent(pot);
+				pot->show = SHOW_FLAG_IN_SCENE;
+				pot->pos = pot->initpos = showcasePos;
+			}
+		}
+		if(snapFloor(startFeet + fwd * 115.f + right * 28.f, showcasePos)) {
+			if(Entity * pot2 = AddItem("graph/obj3d/interactive/items/magic/potion_mana/potion_mana")) {
+				pot2->scriptload = 1;
+				SendInitScriptEvent(pot2);
+				pot2->show = SHOW_FLAG_IN_SCENE;
+				pot2->pos = pot2->initpos = showcasePos;
+			}
+		}
+		ARX_INTERFACE_setCombatMode(COMBAT_MODE_ON);
+		player.desiredangle = player.angle = Anglef(14.f, bestYaw, 0.f);
 	}
 }
 

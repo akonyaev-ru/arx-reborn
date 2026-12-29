@@ -55,6 +55,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include <cstring>
 
 #include "graphics/data/FTLFormat.h"
+#include "graphics/data/GlbMesh.h"
 #include "graphics/data/TextureContainer.h"
 
 #include "io/resource/ResourcePath.h"
@@ -309,6 +310,14 @@ std::unique_ptr<EERIE_3DOBJ> ARX_FTL_Load(const res::path & file) {
 	EERIE_CreateCedricData(object.get());
 	// Now we can release our cool FTL file
 	EERIE_Object_Precompute_Fast_Access(object.get());
+	
+	// Load optional high-poly glTF 2.0 (.glb) visual override for rigid 3D props/weapons/shields
+	// while keeping the original .ftl geometry authoritative for actionlist, pbox, picking & combat hitboxes.
+	if(object->grouplist.size() <= 1 && !isGlbMeshOverrideDisabled()) {
+		res::path glbPath = filename;
+		glbPath.set_ext("glb");
+		object->m_meshOverride = loadGlbMeshOverride(glbPath, *object);
+	}
 	
 	LogDebug("ARX_FTL_Load: loaded object " << filename);
 	

@@ -191,6 +191,7 @@ EERIE_3DOBJ * Eerie_Copy(const EERIE_3DOBJ * obj) {
 	nouvo->selections = obj->selections;
 	nouvo->materials = obj->materials;
 	nouvo->fastaccess = obj->fastaccess;
+	nouvo->m_meshOverride = obj->m_meshOverride;
 	
 	EERIE_CreateCedricData(nouvo);
 	

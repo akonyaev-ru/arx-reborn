@@ -70,6 +70,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 
 
 struct EERIE_3DOBJ;
+struct GpuMeshOverride;
 class TextureContainer;
 class Entity;
 struct EERIE_LIGHT;
@@ -207,6 +208,7 @@ struct EERIE_3DOBJ {
 	
 	std::unique_ptr<Skeleton> m_skeleton;
 	util::HandleVector<VertexGroupId, std::vector<VertexId>> m_boneVertices;
+	std::shared_ptr<GpuMeshOverride> m_meshOverride;
 	
 };
 

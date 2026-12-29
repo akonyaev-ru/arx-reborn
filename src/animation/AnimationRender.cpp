@@ -70,6 +70,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "graphics/Math.h"
 #include "graphics/Renderer.h"
 #include "graphics/Vertex.h"
+#include "graphics/data/GlbMesh.h"
 #include "graphics/data/Mesh.h"
 #include "graphics/data/MeshManipulation.h"
 #include "graphics/data/TextureContainer.h"
@@ -100,6 +101,76 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 
 // TODO: Convert to a RenderBatch & make TextureContainer constructor private
 static TextureContainer TexSpecialColor("specialcolor_list", TextureContainer::NoInsert);
+
+struct QueuedMeshDraw {
+	std::shared_ptr<GpuMeshOverride> mesh;
+	u32 firstIndex = 0;
+	u32 indexCount = 0;
+	TextureContainer * material = nullptr;
+	glm::mat4 model{ 1.f };
+	glm::vec4 colorFactor{ 1.f };
+	glm::vec4 colorTermFlags{ 0.f, 0.f, 0.f, 1.f };
+	BatchBucket bucket = BatchBucket_Opaque;
+	bool doubleSided = false;
+};
+
+static std::vector<QueuedMeshDraw> g_meshBatchOpaque;
+static std::vector<QueuedMeshDraw> g_meshBatchTransparent;
+
+static void PopQueuedMeshesOpaque(RenderState baseState, bool clear) {
+	if(g_meshBatchOpaque.empty()) {
+		return;
+	}
+	UseTextureState textureState(TextureStage::FilterLinear, TextureStage::WrapClamp);
+	for(const QueuedMeshDraw & q : g_meshBatchOpaque) {
+		if(!q.mesh || !q.material || q.indexCount == 0) {
+			continue;
+		}
+		GRenderer->SetTexture(0, q.material);
+		RenderState st = baseState;
+		st.setAlphaCutout(q.material->m_pTexture && q.material->m_pTexture->hasAlpha());
+		st.setCull(false);
+		UseRenderState state(st);
+		if(q.material->userflags & POLY_METAL) {
+			GRenderer->GetTextureStage(0)->setColorOp(TextureStage::OpModulate2X);
+		} else {
+			GRenderer->GetTextureStage(0)->setColorOp(TextureStage::OpModulate);
+		}
+		GRenderer->drawStaticMesh(*q.mesh, q.firstIndex, q.indexCount, q.model, q.colorFactor, q.colorTermFlags);
+	}
+	GRenderer->GetTextureStage(0)->setColorOp(TextureStage::OpModulate);
+	if(clear) {
+		g_meshBatchOpaque.clear();
+	}
+}
+
+static void PopQueuedMeshesTransparent() {
+	if(g_meshBatchTransparent.empty()) {
+		return;
+	}
+	RenderState baseState = render3D().depthWrite(false);
+	UseTextureState textureState(TextureStage::FilterLinear, TextureStage::WrapClamp);
+	for(const QueuedMeshDraw & q : g_meshBatchTransparent) {
+		if(!q.mesh || !q.material || q.indexCount == 0) {
+			continue;
+		}
+		GRenderer->SetTexture(0, q.material);
+		RenderState st = baseState;
+		st.setAlphaCutout(q.material->m_pTexture && q.material->m_pTexture->hasAlpha());
+		st.setCull(false);
+		switch(q.bucket) {
+			case BatchBucket_Blended:        st.setBlend(BlendDstColor, BlendSrcColor); break;
+			case BatchBucket_Additive:       st.setBlend(BlendOne, BlendOne); break;
+			case BatchBucket_Subtractive:    st.setBlend(BlendZero, BlendInvSrcColor); break;
+			case BatchBucket_Multiplicative: st.setBlend(BlendOne, BlendOne); break;
+			default: break;
+		}
+		UseRenderState state(st);
+		GRenderer->GetTextureStage(0)->setColorOp(TextureStage::OpModulate);
+		GRenderer->drawStaticMesh(*q.mesh, q.firstIndex, q.indexCount, q.model, q.colorFactor, q.colorTermFlags);
+	}
+	g_meshBatchTransparent.clear();
+}
 
 static TexturedVertex * PushVertexInTable(std::vector<TexturedVertex> & bucket) {
 	bucket.resize(bucket.size() + 3);
@@ -195,6 +266,7 @@ void PopAllTriangleListOpaque(RenderState baseState, bool clear) {
 		PopOneTriangleList(baseState, pTex, clear);
 		pTex = pTex->m_pNext;
 	}
+	PopQueuedMeshesOpaque(baseState, clear);
 	
 }
 
@@ -211,6 +283,7 @@ void PopAllTriangleListTransparency() {
 		PopOneTriangleListTransparency(pTex);
 		pTex = pTex->m_pNext;
 	}
+	PopQueuedMeshesTransparent();
 	
 	GRenderer->SetFogColor(g_fogColor);
 	
@@ -672,6 +745,100 @@ void DrawEERIEInter_Render(EERIE_3DOBJ * eobj, const TransformInfo & t, Entity *
 		tv.y -= 90.f;
 	
 	bool useFaceNormal = io && (io->ioflags & IO_ANGULAR);
+	
+	// Fast persistent GPU path for glTF (.glb) high-poly remaster mesh overrides:
+	// Keeps original .ftl authoritative for actionlist, pbox, bbox & Equipment combat hitboxes
+	// while submitting zero-copy GPU submeshes into the exact same 2-pass 1st-person & transparency queues!
+	if(eobj->m_meshOverride && GRenderer->supportsStaticMeshDraw() && GRenderer->usesGpuDynamicLighting()
+	   && GRenderer->isRemasterGraphicsEnabled() && !isGlbMeshOverrideDisabled() && !(io && player.m_improve)) {
+		glm::mat4 modelMat = glm::mat4_cast(t.rotation);
+		modelMat[0] *= t.scale;
+		modelMat[1] *= t.scale;
+		modelMat[2] *= t.scale;
+		modelMat[3] = glm::vec4(t.pos, 1.f);
+		
+		Color4f ambientCf = Color4f::fromRGBA(ApplyLight(nullptr, 0, tv, Vec3f(0.f, -1.f, 0.f), colorMod, 1.f));
+		const float diffuseScale = useFaceNormal ? 0.5f : 1.f;
+		const glm::vec3 termRgb(colorMod.term.r * (1.f / 255.f),
+		                        colorMod.term.g * (1.f / 255.f),
+		                        colorMod.term.b * (1.f / 255.f));
+		const bool hasTintMod = (colorMod.factor != Color3f::white || colorMod.term != Color3f::black);
+		
+		for(const GpuSubMesh & sub : eobj->m_meshOverride->submeshes) {
+			if(!sub.materialIndex || size_t(sub.materialIndex) >= eobj->materials.size()) {
+				continue;
+			}
+			TextureContainer * pTex = eobj->materials[sub.materialIndex];
+			if(!pTex || sub.indexCount == 0) {
+				continue;
+			}
+			QueuedMeshDraw q;
+			q.mesh = eobj->m_meshOverride;
+			q.firstIndex = sub.firstIndex;
+			q.indexCount = sub.indexCount;
+			q.material = pTex;
+			q.model = modelMat;
+			q.doubleSided = sub.doubleSided;
+			
+			const bool isTrans = ((sub.extraFlags & POLY_TRANS) != 0) || (invisibility > 0.f);
+			const bool isGlow = ((sub.extraFlags & POLY_GLOW) != 0);
+			if(isTrans) {
+				float fTransp = (invisibility > 0.f) ? (2.f - invisibility) : sub.transval;
+				if(fTransp >= 2.f) {
+					fTransp = fTransp * 0.5f + 0.5f;
+					q.bucket = BatchBucket_Multiplicative;
+				} else if(fTransp >= 1.f) {
+					fTransp -= 1.f;
+					q.bucket = BatchBucket_Additive;
+				} else if(fTransp > 0.f) {
+					fTransp = 1.f - fTransp;
+					q.bucket = BatchBucket_Blended;
+				} else {
+					fTransp = 1.f - fTransp;
+					q.bucket = BatchBucket_Subtractive;
+				}
+				fTransp = glm::clamp(fTransp, 0.05f, 1.f);
+				q.colorFactor = glm::vec4(fTransp, fTransp, fTransp, 1.f);
+				q.colorTermFlags = glm::vec4(0.f, 0.f, 0.f, 2.f); // unlit/trans path matching legacy
+				g_meshBatchTransparent.push_back(std::move(q));
+			} else if(isGlow) {
+				q.bucket = BatchBucket_Opaque;
+				q.colorFactor = glm::vec4(1.f, 1.f, 1.f, 1.f);
+				q.colorTermFlags = glm::vec4(0.f, 0.f, 0.f, 2.f); // unlit glow
+				g_meshBatchOpaque.push_back(std::move(q));
+			} else {
+				q.bucket = BatchBucket_Opaque;
+				if(hasTintMod) {
+					q.colorFactor = glm::vec4(ambientCf.r, ambientCf.g, ambientCf.b, 1.f);
+					q.colorTermFlags = glm::vec4(termRgb, diffuseScale);
+				} else {
+					q.colorFactor = glm::vec4(ambientCf.r, ambientCf.g, ambientCf.b, 1.f);
+					q.colorTermFlags = glm::vec4(0.f, 0.f, 0.f, diffuseScale);
+				}
+				g_meshBatchOpaque.push_back(std::move(q));
+			}
+		}
+		
+		// Preserve interactive hover / enchanted halo outline using lightweight base .ftl faces
+		if(io && (io->halo.flags & HALO_ACTIVE)) {
+			const IO_HALO & halo = io->halo;
+			for(size_t i = 0; i < eobj->facelist.size(); i++) {
+				const EERIE_FACE & face = eobj->facelist[i];
+				if(CullFace(eobj, face) || !face.material) {
+					continue;
+				}
+				TexturedVertex tvList[3];
+				for(size_t n = 0; n < 3; n++) {
+					tvList[n].p = Vec3f(eobj->vertexClipPositions[face.vid[n]]);
+					tvList[n].w = eobj->vertexClipPositions[face.vid[n]].w;
+					tvList[n].uv = Vec2f(face.u[n], face.v[n]);
+					tvList[n].color = Color::white.toRGB();
+				}
+				AddFixedObjectHalo(face, t, halo, tvList, eobj);
+			}
+		}
+		return;
+	}
 	
 	ShaderLight lights[llightsSize];
 	size_t lightsCount;

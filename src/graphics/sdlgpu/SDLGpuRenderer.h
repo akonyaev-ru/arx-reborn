@@ -218,6 +218,7 @@ public:
 		LayoutTL = 0,
 		LayoutSMY = 1,
 		LayoutSMY3 = 2,
+		LayoutMesh = 3,
 	};
 	
 	explicit SDLGpuRenderer(SDL_Window * window = nullptr);
@@ -277,6 +278,10 @@ public:
 	[[nodiscard]] bool isRemasterGraphicsEnabled() const override { return m_requestedPostProcess; }
 	void setRemasterQuality(int quality, int renderScalePercent) override;
 	[[nodiscard]] bool isHardwareVSyncBlocking() const override { return m_presentMode == SDL_GPU_PRESENTMODE_VSYNC; }
+	[[nodiscard]] bool supportsStaticMeshDraw() const override { return m_device != nullptr && m_vsMesh != nullptr; }
+	void drawStaticMesh(const GpuMeshOverride & mesh, u32 firstIndex, u32 indexCount,
+	                    const glm::mat4 & modelMatrix, const glm::vec4 & colorFactor,
+	                    const glm::vec4 & colorTermFlags) override;
 	[[nodiscard]] bool supportsSrgbAlbedo() const { return m_srgbAlbedoSupported; }
 	[[nodiscard]] bool supportsBcn() const { return m_bcnSupported; }
 	
@@ -288,6 +293,13 @@ public:
 	void recordDraw(VertexLayout layout, Primitive primitive, const void * vertices,
 	                size_t vertexStride, size_t nvertices,
 	                const unsigned short * indices, size_t nindices);
+	void recordDrawPersistent(VertexLayout layout, Primitive primitive, SDL_GPUBuffer * customVb,
+	                          u32 vertexByteOffset, size_t nvertices,
+	                          const unsigned short * indices, size_t nindices,
+	                          bool hasBounds, const glm::vec3 & aabbMin, const glm::vec3 & aabbMax);
+	SDL_GPUBuffer * createOrUpdateStaticVertexBuffer(SDL_GPUBuffer * existing, u32 & existingCap,
+	                                                 const void * data, u32 byteSize);
+	void releasePersistentBuffer(SDL_GPUBuffer * buf);
 	void queueTextureUpload(SDLGpuTexture * texture);
 	void enqueueAsyncTextureJob(std::shared_ptr<GpuAsyncTexJob> job);
 	void onTextureDestroyed(SDLGpuTexture * texture);
@@ -300,6 +312,31 @@ private:
 		glm::mat4 view;
 		glm::mat4 invViewProj;
 		glm::vec4 viewportScale;
+	};
+	
+	struct alignas(16) MeshVsUniforms {
+		glm::mat4 viewProj;
+		glm::mat4 view;
+		glm::mat4 model;
+		glm::vec4 colorFactor;
+		glm::vec4 colorTermFlags;
+	};
+	
+	struct alignas(16) ShadowMeshVsUniforms {
+		glm::mat4 lightViewProj;
+		glm::mat4 model;
+	};
+	
+	struct PersistentGpuMesh {
+		SDL_GPUBuffer * vb = nullptr;
+		SDL_GPUBuffer * ib = nullptr;
+		u32 vertexCount = 0;
+		u32 indexCount = 0;
+	};
+	
+	struct PendingBufferUpload {
+		SDL_GPUBuffer * dstBuf = nullptr;
+		std::vector<u8> bytes;
 	};
 	
 	struct alignas(16) FsUniforms {
@@ -383,7 +420,10 @@ private:
 		u32 vertexCount;
 		bool indexed;
 		VsUniforms vsUniforms;
+		MeshVsUniforms meshVsUniforms;
 		FsUniforms fsUniforms;
+		SDL_GPUBuffer * customVertexBuf;
+		SDL_GPUBuffer * customIndexBuf;
 		SDLGpuTexture * textures[3];
 		u32 samplerKeys[3];
 		u32 normalSamplerKey;
@@ -436,6 +476,7 @@ private:
 	                       float bloomStr, float volStr);
 	void flushFrameToTarget(SDL_GPUCommandBuffer * cmdBuf, SDL_GPUTexture * outputColorTex, u32 width, u32 height);
 	void flushPendingTextureUploads(SDL_GPUCommandBuffer * cmdBuf);
+	void flushPendingBufferUploads(SDL_GPUCommandBuffer * cmdBuf);
 	void resetFrameState();
 	
 	SDL_GPUGraphicsPipeline * getOrCreatePipeline(VertexLayout layout, SDL_GPUPrimitiveType topology,
@@ -468,6 +509,7 @@ private:
 	SDL_GPUShader * m_vsTL;
 	SDL_GPUShader * m_vsSMY;
 	SDL_GPUShader * m_vsSMY3;
+	SDL_GPUShader * m_vsMesh;
 	SDL_GPUShader * m_fsLegacy;
 	SDL_GPUShader * m_fsLegacyOpaque;
 	SDL_GPUShader * m_vsFullscreen;
@@ -478,6 +520,7 @@ private:
 	SDL_GPUShader * m_fsTonemap;
 	SDL_GPUShader * m_vsShadowSMY;
 	SDL_GPUShader * m_vsShadowTL;
+	SDL_GPUShader * m_vsShadowMesh;
 	SDL_GPUShader * m_fsShadowDepth;
 	SDL_GPUShader * m_fsShadowOpaque;
 	SDL_GPUShader * m_fsVolumetric;
@@ -493,9 +536,11 @@ private:
 	SDL_GPUGraphicsPipeline * m_pipeShadowCutoutSMY;
 	SDL_GPUGraphicsPipeline * m_pipeShadowCutoutSMY3;
 	SDL_GPUGraphicsPipeline * m_pipeShadowCutoutTL;
+	SDL_GPUGraphicsPipeline * m_pipeShadowCutoutMesh;
 	SDL_GPUGraphicsPipeline * m_pipeShadowOpaqueSMY[2];
 	SDL_GPUGraphicsPipeline * m_pipeShadowOpaqueSMY3[2];
 	SDL_GPUGraphicsPipeline * m_pipeShadowOpaqueTL[2];
+	SDL_GPUGraphicsPipeline * m_pipeShadowOpaqueMesh[2];
 	SDL_GPUGraphicsPipeline * m_pipeVolumetric;
 	SDL_GPUGraphicsPipeline * m_pipeVolBlur;
 	
@@ -564,6 +609,9 @@ private:
 	
 	std::unordered_map<u64, SDL_GPUGraphicsPipeline *> m_pipelines;
 	std::unordered_map<u32, SDL_GPUSampler *> m_samplers;
+	std::unordered_map<u64, PersistentGpuMesh> m_persistentMeshes;
+	std::vector<PendingBufferUpload> m_pendingBufferUploads;
+	std::vector<SDL_GPUBuffer *> m_deferredBufferReleases;
 	
 	boost::intrusive::list<SDLGpuTexture> m_textures;
 	std::vector<SDLGpuTexture *> m_pendingTextureUploads;

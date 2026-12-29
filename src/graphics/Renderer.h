@@ -33,6 +33,7 @@
 struct TexturedVertex;
 struct SMY_VERTEX;
 struct SMY_VERTEX3;
+struct GpuMeshOverride;
 class TextureContainer;
 class Image;
 class Texture;
@@ -390,6 +391,17 @@ public:
 	[[nodiscard]] virtual bool isRemasterGraphicsEnabled() const { return false; }
 	virtual void setRemasterQuality(int /* quality */, int /* renderScalePercent */) { }
 	[[nodiscard]] virtual bool isHardwareVSyncBlocking() const { return false; }
+	[[nodiscard]] virtual bool supportsStaticMeshDraw() const { return false; }
+	virtual void drawStaticMesh(const GpuMeshOverride & mesh, u32 firstIndex, u32 indexCount,
+	                            const glm::mat4 & modelMatrix, const glm::vec4 & colorFactor,
+	                            const glm::vec4 & colorTermFlags) {
+		ARX_UNUSED(mesh);
+		ARX_UNUSED(firstIndex);
+		ARX_UNUSED(indexCount);
+		ARX_UNUSED(modelMatrix);
+		ARX_UNUSED(colorFactor);
+		ARX_UNUSED(colorTermFlags);
+	}
 	
 	void setRenderState(RenderState state) noexcept { m_state = state; }
 	[[nodiscard]] RenderState getRenderState() const noexcept { return m_state; }

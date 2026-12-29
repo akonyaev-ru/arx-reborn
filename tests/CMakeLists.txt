@@ -13,6 +13,8 @@ set(arxtest_TESTCASES
 	
 	tests/graphics/ColorTest.h
 	tests/graphics/ColorTest.cpp
+	tests/graphics/GlbMeshTest.h
+	tests/graphics/GlbMeshTest.cpp
 	
 	tests/io/fs/FilePathTest.h
 	tests/io/fs/FilePathTest.cpp
@@ -46,6 +48,7 @@ set(arxtest_SOURCES
 	src/game/Camera.cpp
 	src/graphics/Math.cpp
 	src/graphics/Renderer.cpp
+	src/graphics/data/GlbMeshParser.cpp
 	src/io/IniSection.cpp
 	src/io/resource/ResourcePath.cpp
 	
