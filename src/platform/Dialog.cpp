@@ -32,6 +32,8 @@
 
 #if ARX_PLATFORM == ARX_PLATFORM_WIN32
 #include <windows.h>
+#include <objbase.h>
+#include <shlobj.h>
 #endif
 
 #if ARX_HAVE_SDL3
@@ -80,8 +82,9 @@ static bool showDialog(DialogType type, const std::string & message,
 
 #elif ARX_PLATFORM == ARX_PLATFORM_MACOS
 
-// See Dialog.mm for the implementation of showDialog
+// See Dialog.mm for the implementation of showDialog and askFolderDialogNative
 bool showDialog(DialogType type, const std::string & message, const std::string & title);
+std::optional<std::string> askFolderDialogNative(const std::string & title, const std::string & message);
 
 #else
 
@@ -504,6 +507,41 @@ bool askYesNoWarning(const std::string & question, const std::string & title) {
 
 bool askOkCancel(const std::string & question, const std::string & title) {
 	return showDialog(DialogOkCancel, question, title);
+}
+
+std::optional<std::string> askFolderDialog(const std::string & title, const std::string & message) {
+	#if ARX_PLATFORM == ARX_PLATFORM_MACOS
+	return askFolderDialogNative(title, message);
+	#elif ARX_PLATFORM == ARX_PLATFORM_WIN32
+	const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+	const bool shouldUninit = SUCCEEDED(hr);
+	
+	std::string prompt = message.empty() ? title : (title + "\n" + message);
+	platform::WideString wPrompt(prompt);
+	
+	BROWSEINFOW bi = { };
+	bi.lpszTitle = wPrompt.c_str();
+	bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON;
+	
+	std::optional<std::string> result;
+	PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+	if(pidl) {
+		WCHAR pathBuf[MAX_PATH] = { };
+		if(SHGetPathFromIDListW(pidl, pathBuf) && pathBuf[0] != L'\0') {
+			result = platform::WideString::toUTF8(pathBuf);
+		}
+		CoTaskMemFree(pidl);
+	}
+	
+	if(shouldUninit) {
+		CoUninitialize();
+	}
+	return result;
+	#else
+	ARX_UNUSED(title);
+	ARX_UNUSED(message);
+	return std::nullopt;
+	#endif
 }
 
 } // namespace platform

@@ -20,6 +20,7 @@
 #ifndef ARX_PLATFORM_DIALOG_H
 #define ARX_PLATFORM_DIALOG_H
 
+#include <optional>
 #include <string>
 
 namespace platform {
@@ -140,6 +141,14 @@ bool askYesNoWarning(const std::string & question, const std::string & title = "
  *         closed the dialog.
  */
 bool askOkCancel(const std::string & question, const std::string & title = "Ok/Cancel?");
+
+/*!
+ * \brief Show a native folder selection dialog
+ *
+ * \return selected absolute directory path (UTF-8), or std::nullopt if cancelled or unsupported.
+ */
+std::optional<std::string> askFolderDialog(const std::string & title,
+                                           const std::string & message = std::string());
 
 } // namespace platform
 

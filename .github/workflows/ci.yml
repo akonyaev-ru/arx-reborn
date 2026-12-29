@@ -29,7 +29,8 @@ jobs:
         ./build-release/arxtest
         mkdir -p dist/ArxReborn-macOS-arm64/tools
         cp -R "dist/Arx Reborn.app" dist/ArxReborn-macOS-arm64/
-        cp -R tools/remaster_textures dist/ArxReborn-macOS-arm64/tools/
+        cp -R tools/remaster_textures tools/remaster_meshes dist/ArxReborn-macOS-arm64/tools/
+        cp README.md LICENSE COPYING AUTHORS dist/ArxReborn-macOS-arm64/
 
     - name: Upload macOS arm64 Artifact
       uses: actions/upload-artifact@v4
@@ -100,7 +101,8 @@ jobs:
         Copy-Item "$vcpkgBin\*.dll" -Destination dist\ArxReborn-Windows-x64\
         Copy-Item -Recurse data\core -Destination dist\ArxReborn-Windows-x64\data\core
         Copy-Item -Recurse tools\remaster_textures -Destination dist\ArxReborn-Windows-x64\tools\remaster_textures
-        Copy-Item LICENSE, COPYING, AUTHORS -Destination dist\ArxReborn-Windows-x64\
+        Copy-Item -Recurse tools\remaster_meshes -Destination dist\ArxReborn-Windows-x64\tools\remaster_meshes
+        Copy-Item README.md, LICENSE, COPYING, AUTHORS -Destination dist\ArxReborn-Windows-x64\
 
     - name: Upload Windows x64 Artifact
       uses: actions/upload-artifact@v4

@@ -80,4 +80,34 @@ bool showDialog(DialogType type, const std::string & message, const std::string 
 	return result;
 }
 
+std::optional<std::string> askFolderDialogNative(const std::string & title, const std::string & message) {
+	@autoreleasepool {
+		[NSApplication sharedApplication];
+		[NSApp activateIgnoringOtherApps:YES];
+		
+		NSOpenPanel * panel = [NSOpenPanel openPanel];
+		[panel setCanChooseFiles:NO];
+		[panel setCanChooseDirectories:YES];
+		[panel setAllowsMultipleSelection:NO];
+		[panel setCanCreateDirectories:NO];
+		if(!title.empty()) {
+			[panel setTitle:[NSString stringWithUTF8String:title.c_str()]];
+		}
+		if(!message.empty()) {
+			[panel setMessage:[NSString stringWithUTF8String:message.c_str()]];
+		}
+		
+		if([panel runModal] == NSModalResponseOK) {
+			NSURL * url = [[panel URLs] firstObject];
+			if(url && [url isFileURL]) {
+				const char * utf8 = [[url path] UTF8String];
+				if(utf8 && *utf8) {
+					return std::string(utf8);
+				}
+			}
+		}
+		return std::nullopt;
+	}
+}
+
 } // namespace platform

@@ -52,7 +52,7 @@ if [[ -e "$BUILD_DIR/arxunpak" ]]; then
 fi
 
 cp -R "$REPO_ROOT/data/core" "$APP_BUNDLE/Contents/Resources/data/core"
-cp "$REPO_ROOT/LICENSE" "$REPO_ROOT/COPYING" "$REPO_ROOT/AUTHORS" "$APP_BUNDLE/Contents/Resources/"
+cp "$REPO_ROOT/LICENSE" "$REPO_ROOT/COPYING" "$REPO_ROOT/AUTHORS" "$REPO_ROOT/README.md" "$APP_BUNDLE/Contents/Resources/"
 
 if [[ "$LINK_REMASTER" -eq 1 && -d "$REPO_ROOT/mods/remaster" ]]; then
   mkdir -p "$APP_BUNDLE/Contents/Resources/mods"
@@ -99,9 +99,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.3-dev</string>
+  <string>0.4-beta</string>
   <key>CFBundleVersion</key>
-  <string>0.3.0</string>
+  <string>0.4.0</string>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.role-playing-games</string>
   <key>LSMinimumSystemVersion</key>

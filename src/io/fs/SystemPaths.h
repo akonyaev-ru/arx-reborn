@@ -45,6 +45,14 @@ const path & getConfigDir();
 const std::vector<path> & getDataDirs();
 
 /*!
+ * \brief Register an additional game data directory at runtime
+ *
+ * Updates \ref getDataDirs immediately and optionally persists the path
+ * to `<userDir>/data.dirs` for future launches.
+ */
+bool registerAdditionalDataDir(const path & dir, bool persistToUserDataDirs = true);
+
+/*!
  * \brief Get a list of all data search paths
  *
  * These are all the paths that are considered for the list returned by \ref getDataDirs

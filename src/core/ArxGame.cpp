@@ -45,8 +45,10 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 
 #include <stddef.h>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <iostream>
 #include <optional>
 #include <sstream>
 #include <string_view>
@@ -146,6 +148,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 
 #include "io/fs/FilePath.h"
 #include "io/fs/Filesystem.h"
+#include "io/fs/GameDataLocator.h"
 #include "io/fs/SystemPaths.h"
 #include "io/resource/PakReader.h"
 #include "io/resource/ResourceSetup.h"
@@ -1142,16 +1145,85 @@ bool ArxGame::initGame()
 	return true;
 }
 
-#if ARX_PLATFORM != ARX_PLATFORM_WIN32
-static void runDataFilesInstaller() {
-	static const char * const command[] = { "arx-install-data", "--gui", nullptr };
-	if(platform::runHelper(command, true) < 0) {
-		std::ostringstream error;
-		error << "Could not run `" << command[0] << "`.";
-		platform::showErrorDialog(error.str(), "Critical Error - " + arx_name);
-	}
+static bool g_checkDataOnly = false;
+static void enableCheckDataOnly() {
+	g_checkDataOnly = true;
 }
-#endif
+ARX_PROGRAM_OPTION("check-data", "", "Verify Arx Fatalis game data (.pak) directories and exit", &enableCheckDataOnly)
+
+static bool isRussianSystemLocale() {
+	if(config.interface.language.compare(0, 2, "ru") == 0) {
+		return true;
+	}
+	for(const char * var : { "LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE" }) {
+		if(const char * val = std::getenv(var)) {
+			if(std::strncmp(val, "ru", 2) == 0 || std::strncmp(val, "RU", 2) == 0) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool runFirstRunDataWizard() {
+	
+	const bool isRu = isRussianSystemLocale();
+	const std::string title = arx_name + (isRu ? " — Первый запуск" : " — First-Run Setup");
+	
+	const std::string intro = isRu
+		? "Arx Reborn — открытый ремастер-движок, которому нужны оригинальные игровые файлы Arx Fatalis "
+		  "(data.pak, sfx.pak, loc.pak, speech.pak) из вашей легальной копии Steam или GOG.\n\n"
+		  "Автопоиск не нашёл папку с игрой.\n"
+		  "Указать папку с установленной Arx Fatalis сейчас?"
+		: "Arx Reborn is an open-source remaster engine that requires the original Arx Fatalis game files "
+		  "(data.pak, sfx.pak, loc.pak, speech.pak) from your legal Steam or GOG copy.\n\n"
+		  "Automatic detection could not find an Arx Fatalis installation.\n"
+		  "Would you like to select your Arx Fatalis folder now?";
+	
+	if(!platform::askYesNo(intro, title)) {
+		return false;
+	}
+	
+	for(;;) {
+		const std::string pickerMsg = isRu
+			? "Выберите папку с установленной Arx Fatalis (содержит data.pak, sfx.pak, loc.pak, speech.pak)"
+			: "Select your Arx Fatalis installation folder (containing data.pak, sfx.pak, loc.pak, speech.pak)";
+		
+		std::optional<std::string> chosen = platform::askFolderDialog(title, pickerMsg);
+		if(!chosen || chosen->empty()) {
+			return false;
+		}
+		
+		auto [resolvedDir, validation] = fs::validateArxDataDir(fs::path(*chosen));
+		if(validation.valid) {
+			fs::registerAdditionalDataDir(resolvedDir, true);
+			return true;
+		}
+		
+		std::ostringstream missing;
+		for(size_t i = 0; i < validation.missingFiles.size(); ++i) {
+			if(i > 0) {
+				missing << ", ";
+			}
+			missing << validation.missingFiles[i];
+		}
+		
+		const std::string retryMsg = isRu
+			? ("В выбранной папке не найдены обязательные файлы Arx Fatalis:\n"
+			   "• " + missing.str() + "\n\n"
+			   "Папка: " + resolvedDir.string() + "\n\n"
+			   "Выбрать другую папку?")
+			: ("The selected folder is missing required Arx Fatalis files:\n"
+			   "• " + missing.str() + "\n\n"
+			   "Folder: " + resolvedDir.string() + "\n\n"
+			   "Would you like to select another folder?");
+		
+		if(!platform::askYesNo(retryMsg, title)) {
+			return false;
+		}
+	}
+	
+}
 
 bool ArxGame::addPaks() {
 	
@@ -1159,7 +1231,29 @@ bool ArxGame::addPaks() {
 	
 	g_resources = new PakReader;
 	
-	if(!addDefaultResources(g_resources)) {
+	bool loaded = addDefaultResources(g_resources);
+	
+	if(g_checkDataOnly) {
+		std::cout << arx_name << ' ' << arx_version << " — Data Check\n";
+		std::cout << "Data directories:\n";
+		for(const fs::path & dir : fs::getDataDirs()) {
+			auto [resolved, val] = fs::validateArxDataDir(dir);
+			std::cout << " - " << dir.string()
+			          << (val.valid ? " [OK: Arx Fatalis data]" : " [override/aux]") << '\n';
+		}
+		std::cout << "Status: " << (loaded ? "OK" : "MISSING REQUIRED ARX FATALIS DATA") << '\n';
+		std::exit(loaded ? EXIT_SUCCESS : EXIT_FAILURE);
+	}
+	
+	if(!loaded && !benchmark::isEnabled()) {
+		if(runFirstRunDataWizard()) {
+			delete g_resources;
+			g_resources = new PakReader;
+			loaded = addDefaultResources(g_resources);
+		}
+	}
+	
+	if(!loaded) {
 		
 		// Print the search path to the log
 		std::ostringstream oss;
@@ -1171,15 +1265,16 @@ bool ArxGame::addPaks() {
 		oss << "See " << url::help_install_data << " or `arx --list-dirs` for details.";
 		LogInfo << oss.str();
 		
-		// Try to launch the data file installer on non-Windows systems
-		#if ARX_PLATFORM != ARX_PLATFORM_WIN32
-		const char * question = "Install the Arx Fatalis data files now?";
-		logger::CriticalErrorDialog::setExitQuestion(question, runDataFilesInstaller);
-		#endif
-		
 		// Construct an informative error message about missing files
+		const bool isRu = isRussianSystemLocale();
 		oss.str(std::string());
-		oss << "Could not load required data files!\n";
+		if(isRu) {
+			oss << "Не найдены игровые файлы Arx Fatalis (data.pak, sfx.pak, loc.pak, speech.pak).\n"
+			    << "Установите Arx Fatalis в Steam/GOG или укажите папку с файлами через мастер запуска либо флаг --data-dir.\n";
+		} else {
+			oss << "Could not load required Arx Fatalis data files (data.pak, sfx.pak, loc.pak, speech.pak).\n"
+			    << "Install Arx Fatalis via Steam/GOG or point Arx Reborn to your game folder using the setup wizard or --data-dir.\n";
+		}
 		oss << "\nSee " << url::help_get_data << " for help.\n";
 		LogCritical << oss.str();
 		

@@ -29,6 +29,7 @@
 #include <boost/algorithm/string/case_conv.hpp>
 
 #include "io/fs/Filesystem.h"
+#include "io/fs/GameDataLocator.h"
 #include "io/fs/PathConstants.h"
 #include "io/log/Logger.h"
 
@@ -344,6 +345,81 @@ std::vector<path> SystemPaths::getSearchPaths(bool filter) const {
 		}
 	}
 	
+	// Auto-detect Steam (including secondary libraryfolders.vdf drives), GOG Galaxy, and Heroic installs
+	{
+		std::vector<path> steamRoots;
+		auto addSteamRoot = [&](const path & root) {
+			if(!root.empty() && std::find(steamRoots.begin(), steamRoots.end(), root) == steamRoots.end()) {
+				steamRoots.push_back(root);
+			}
+		};
+		
+		#if ARX_PLATFORM == ARX_PLATFORM_MACOS
+		const std::string home = platform::expandEnvironmentVariables("${HOME}");
+		if(!home.empty()) {
+			addSteamRoot(path(home) / "Library/Application Support/Steam");
+			const path extraCandidates[] = {
+				path(home) / "Games/Heroic/Arx Fatalis",
+				path(home) / "GOG Games/Arx Fatalis",
+				path("/Applications/Arx Fatalis"),
+			};
+			for(const path & c : extraCandidates) {
+				if(addSearchRoot(result, c, filter)) {
+					LogDebug("got auto-detected game data dir: " << c);
+				}
+			}
+		}
+		#elif ARX_PLATFORM == ARX_PLATFORM_WIN32
+		addSteamRoot(path("C:/Program Files (x86)/Steam"));
+		addSteamRoot(path("C:/Program Files/Steam"));
+		const path extraCandidates[] = {
+			path("C:/Program Files (x86)/GOG Galaxy/Games/Arx Fatalis"),
+			path("C:/Program Files/GOG Galaxy/Games/Arx Fatalis"),
+			path("C:/GOG Games/Arx Fatalis"),
+			path("D:/GOG Games/Arx Fatalis"),
+			path("E:/GOG Games/Arx Fatalis"),
+		};
+		for(const path & c : extraCandidates) {
+			if(addSearchRoot(result, c, filter)) {
+				LogDebug("got auto-detected game data dir: " << c);
+			}
+		}
+		#else
+		const std::string home = platform::expandEnvironmentVariables("${HOME}");
+		if(!home.empty()) {
+			addSteamRoot(path(home) / ".local/share/Steam");
+			addSteamRoot(path(home) / ".steam/steam");
+			const path extraCandidates[] = {
+				path(home) / "Games/Heroic/Arx Fatalis",
+				path(home) / "GOG Games/Arx Fatalis",
+			};
+			for(const path & c : extraCandidates) {
+				if(addSearchRoot(result, c, filter)) {
+					LogDebug("got auto-detected game data dir: " << c);
+				}
+			}
+		}
+		#endif
+		
+		// Expand secondary Steam libraries from steamapps/libraryfolders.vdf
+		const size_t initialSteamCount = steamRoots.size();
+		for(size_t i = 0; i < initialSteamCount; ++i) {
+			const path vdf = steamRoots[i] / "steamapps" / "libraryfolders.vdf";
+			if(is_regular_file(vdf)) {
+				for(const std::string & lib : parseSteamLibraryFoldersVdf(fs::read(vdf))) {
+					addSteamRoot(path(lib));
+				}
+			}
+		}
+		
+		for(const path & steamRoot : steamRoots) {
+			const path arxSteamDir = steamRoot / "steamapps" / "common" / "Arx Fatalis";
+			if(addSearchRoot(result, arxSteamDir, filter)) {
+				LogDebug("got Steam library data dir: " << arxSteamDir);
+			}
+		}
+	}
+	
 	// Search standard locations
 	std::vector<path> prefixes = parsePathList(data_dir_prefixes);
 	std::vector<path> suffixes = parsePathList(data_dir);
@@ -521,6 +597,33 @@ const path & getConfigDir() {
 
 const std::vector<path> & getDataDirs() {
 	return g_systemPaths.m_dataDirs;
+}
+
+bool registerAdditionalDataDir(const path & dir, bool persistToUserDataDirs) {
+	
+	if(dir.empty() || !is_directory(dir)) {
+		return false;
+	}
+	
+	const path normalized = canonical(dir);
+	addSearchRoot(g_systemPaths.m_dataDirs, normalized, true);
+	
+	if(persistToUserDataDirs && !g_systemPaths.m_userDir.empty()) {
+		create_directories(g_systemPaths.m_userDir);
+		const path dataDirsFile = g_systemPaths.m_userDir / "data.dirs";
+		std::string existing;
+		if(is_regular_file(dataDirsFile)) {
+			existing = fs::read(dataDirsFile);
+		}
+		std::string updated = appendUniqueDataDirLine(existing, normalized.string());
+		if(!fs::write(dataDirsFile, updated)) {
+			LogWarning << "Could not persist game data path to " << dataDirsFile;
+		} else {
+			LogInfo << "Saved game data path to " << dataDirsFile << ": " << normalized;
+		}
+	}
+	
+	return true;
 }
 
 std::vector<path> getDataSearchPaths() {

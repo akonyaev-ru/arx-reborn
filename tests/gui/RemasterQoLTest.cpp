@@ -21,7 +21,7 @@
 
 #include "gui/hud/RemasterQoL.h"
 
-CPPUNIT_TEST_SUITE_REGISTRATION(RemasterQoLTest);
+CppUnit::AutoRegisterSuite<RemasterQoLTest> g_registerRemasterQoLTest;
 
 void RemasterQoLTest::stealthExposureCurveAndThresholdTest() {
 	using namespace remaster_qol;

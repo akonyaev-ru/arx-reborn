@@ -24,6 +24,8 @@ set(arxtest_TESTCASES
 	
 	tests/io/fs/FilesystemTest.h
 	tests/io/fs/FilesystemTest.cpp
+	tests/io/fs/GameDataLocatorTest.h
+	tests/io/fs/GameDataLocatorTest.cpp
 	
 	tests/io/resource/ResourcePathTest.h
 	tests/io/resource/ResourcePathTest.cpp
