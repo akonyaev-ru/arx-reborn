@@ -227,11 +227,12 @@ aalError OpenALBackend::init(std::string_view requestedDeviceName, HRTFAttribute
 	#if ARX_HAVE_OPENAL_HRTF
 	m_hasHRTF = (alcIsExtensionPresent(device, "ALC_SOFT_HRTF") != ALC_FALSE);
 	if(m_hasHRTF) {
-		#define ARX_AL_LOAD_FUNC(Name) \
-			Name = FunctionPointer(alGetProcAddress(ARX_STR(Name))); \
-			hasEFX = hasEFX && Name != nullptr
-		ARX_AL_LOAD_FUNC(alcResetDeviceSOFT);
-		#undef ARX_AL_LOAD_FUNC
+		void * proc = alcGetProcAddress(device, "alcResetDeviceSOFT");
+		if(!proc) {
+			proc = alGetProcAddress("alcResetDeviceSOFT");
+		}
+		alcResetDeviceSOFT = FunctionPointer(proc);
+		m_hasHRTF = (alcResetDeviceSOFT != nullptr);
 	}
 	m_HRTFAttribute = hrtf;
 	#else

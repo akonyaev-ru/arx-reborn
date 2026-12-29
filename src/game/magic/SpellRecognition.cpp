@@ -25,6 +25,7 @@
 #include <string>
 
 #include "core/Config.h"
+#include "core/Core.h"
 
 #include "game/EntityManager.h"
 #include "game/Equipment.h"
@@ -107,7 +108,7 @@ class RuneRecognitionAlt {
 	std::vector<Vec2f> m_points;
 	std::vector<size_t> m_indices;
 	
-	int findMatchingPattern();
+	int findMatchingPattern(int maxTolerance = s_maxTolerance);
 	void resampleInput(const std::vector<Vec2f> &in);
 	void inputToDirs();
 	void findKeyPoints(std::vector<Vec2f> &in);
@@ -357,7 +358,7 @@ void RuneRecognitionAlt::setFailedSeq() {
 /*! Compare the input directions (m_dirs) with each rune pattern
  *  Returns an index to patternData, -1 if no match is found
  */
-int RuneRecognitionAlt::findMatchingPattern() {
+int RuneRecognitionAlt::findMatchingPattern(int maxTolerance) {
 	int index = -1;
 	int min = std::numeric_limits<int>::max();
 	for(size_t rune = 0; rune < s_patternCount; rune++) {
@@ -375,7 +376,7 @@ int RuneRecognitionAlt::findMatchingPattern() {
 			int diff = angleDiff(curPatternDir, curInputDir);
 			errors += diff;
 			
-			if(diff > 1 || errors > s_maxTolerance) {
+			if(diff > 1 || errors > maxTolerance) {
 				refuse = true;
 				break;
 			}
@@ -404,7 +405,7 @@ int RuneRecognitionAlt::findMatchingPattern() {
 		}
 	}
 	
-	if(min <= s_maxTolerance) {
+	if(min <= maxTolerance) {
 		return index;
 	} else {
 		setFailedSeq();
@@ -419,18 +420,40 @@ void RuneRecognitionAlt::analyze() {
 		return;
 	}
 	
+	float totalLen = 0.f;
+	for(size_t i = 1; i < plist.size(); i++) {
+		totalLen += glm::distance(plist[i - 1], plist[i]);
+	}
+	const float uiScale = std::max(1.f, std::min(g_sizeRatio.x, g_sizeRatio.y));
+	if(totalLen < 16.f * uiScale) {
+		plist.clear();
+		return;
+	}
+	
 	m_points.clear();
 	m_indices.clear();
 	
 	findKeyPoints(plist);
 	if(m_indices.size() > s_requiredPointCount) {
 		// Too deformed
+		plist.clear();
 		return;
 	}
 	resampleInput(plist);
+	if(m_points.size() < s_requiredPointCount) {
+		plist.clear();
+		return;
+	}
 	inputToDirs();
 	
-	int index = findMatchingPattern();
+	int index = findMatchingPattern(s_maxTolerance);
+	if(index < 0) {
+		// Trackpad multi-stroke corner grace: allow 1 extra tolerance step for multi-segment runes (>= 3 dirs)
+		int fallbackIdx = findMatchingPattern(s_maxTolerance + 1);
+		if(fallbackIdx >= 0 && patternData[fallbackIdx].dirs.size() >= 3) {
+			index = fallbackIdx;
+		}
+	}
 	if(index >= 0) {
 		callRuneHandlers(index);
 	} else {
@@ -451,7 +474,7 @@ void ARX_SPELLS_Analyse_Alt() {
 	g_altRecognizer.analyze();
 }
 
-static const size_t MAX_POINTS(200);
+static const size_t MAX_POINTS(2048);
 
 std::array<Rune, MAX_SPELL_SYMBOLS> SpellSymbol;
 
@@ -590,18 +613,34 @@ void spellRecognitionPointsReset() {
 	plist.clear();
 }
 
-// Adds a 2D point to currently drawn spell symbol
+// Adds a 2D point to currently drawn spell symbol (Retina/high-FPS safe: never truncates rune tail via pop_back)
 void ARX_SPELLS_AddPoint(const Vec2s & pos) {
 	
-	if(!plist.empty() && Vec2f(pos) == plist.back()) {
-		return;
+	const Vec2f pt(pos);
+	if(!plist.empty()) {
+		if(pt == plist.back()) {
+			return;
+		}
+		const float uiScale = std::max(1.f, std::min(g_sizeRatio.x, g_sizeRatio.y));
+		const float minStep = 2.75f * uiScale;
+		if(plist.size() >= 2 && arx::distance2(pt, plist.back()) < minStep * minStep) {
+			// Keep updating final cursor tip smoothly while filtering sub-millimeter Retina jitter
+			plist.back() = pt;
+			return;
+		}
 	}
 	
-	if(plist.size() == MAX_POINTS) {
-		plist.pop_back();
+	if(plist.size() >= MAX_POINTS) {
+		// Uniformly decimate interior points 2:1 while preserving start, geometry, and tail
+		size_t writeIdx = 1;
+		for(size_t readIdx = 2; readIdx + 1 < plist.size(); readIdx += 2) {
+			plist[writeIdx++] = plist[readIdx];
+		}
+		plist[writeIdx++] = plist.back();
+		plist.resize(writeIdx);
 	}
 	
-	plist.emplace_back(pos);
+	plist.emplace_back(pt);
 }
 
 
@@ -650,11 +689,21 @@ void ARX_SPELLS_Analyse() {
 	unsigned char lastdir = 255;
 	long cdir = 0;
 
-	for(size_t i = 1; i < plist.size() ; i++) {
+	if(plist.empty()) {
+		SpellMoves.clear();
+		return;
+	}
+
+	const float uiScale = std::max(1.f, std::min(g_sizeRatio.x, g_sizeRatio.y));
+	const float minSegmentDist2 = (10.f * uiScale) * (10.f * uiScale);
+	Vec2f anchor = plist[0];
+
+	for(size_t i = 1; i < plist.size(); i++) {
 		
-		Vec2f d = plist[i - 1] - plist[i];
+		Vec2f d = anchor - plist[i];
 		
-		if(arx::length2(d) > 100) {
+		if(arx::length2(d) > minSegmentDist2) {
+			anchor = plist[i];
 			
 			float a = std::abs(d.x);
 			float b = std::abs(d.y);

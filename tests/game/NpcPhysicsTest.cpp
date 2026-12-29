@@ -240,3 +240,48 @@ void NpcPhysicsTest::propImpactStaggerAndFootKickTest() {
 	CPPUNIT_ASSERT(kickStool.z > 40.f);
 	CPPUNIT_ASSERT(kickStool.y < -10.f); // Upward lift (-Y) prevents immediate floor snag
 }
+
+void NpcPhysicsTest::closestPointOnTriangleGeometryTest() {
+	
+	const Vec3f a(0.f, 0.f, 0.f);
+	const Vec3f b(100.f, 0.f, 0.f);
+	const Vec3f c(0.f, 100.f, 0.f);
+	
+	// Interior projection (unlike 2002 vid[0]-only check which missed by 50+ units)
+	const Vec3f pInterior(30.f, 25.f, 18.f);
+	const Vec3f cpInt = npc_physics::closestPointOnTriangle(pInterior, a, b, c);
+	CPPUNIT_ASSERT_DOUBLES_EQUAL(30.0, double(cpInt.x), 1e-4);
+	CPPUNIT_ASSERT_DOUBLES_EQUAL(25.0, double(cpInt.y), 1e-4);
+	CPPUNIT_ASSERT_DOUBLES_EQUAL(0.0, double(cpInt.z), 1e-4);
+	
+	// Hypotenuse edge projection
+	const Vec3f pEdge(80.f, 80.f, -10.f);
+	const Vec3f cpEdge = npc_physics::closestPointOnTriangle(pEdge, a, b, c);
+	CPPUNIT_ASSERT_DOUBLES_EQUAL(50.0, double(cpEdge.x), 1e-3);
+	CPPUNIT_ASSERT_DOUBLES_EQUAL(50.0, double(cpEdge.y), 1e-3);
+	CPPUNIT_ASSERT_DOUBLES_EQUAL(0.0, double(cpEdge.z), 1e-4);
+	
+	// Vertex C projection
+	const Vec3f pVert(-15.f, 140.f, 5.f);
+	const Vec3f cpVert = npc_physics::closestPointOnTriangle(pVert, a, b, c);
+	CPPUNIT_ASSERT_DOUBLES_EQUAL(0.0, double(cpVert.x), 1e-4);
+	CPPUNIT_ASSERT_DOUBLES_EQUAL(100.0, double(cpVert.y), 1e-4);
+	CPPUNIT_ASSERT_DOUBLES_EQUAL(0.0, double(cpVert.z), 1e-4);
+}
+
+void NpcPhysicsTest::combatCameraAngularSpringDampingTest() {
+	
+	// Overhead 2H strike impulse must stay bounded <= 3.2 deg and return monotonically to 0 without oscillation
+	Vec3f ang(0.f);
+	Vec3f vel = npc_physics::computeSwingCameraImpulse(2, 1.48f, 1.0f);
+	CPPUNIT_ASSERT(vel.x > 30.f);
+	
+	float peakPitch = 0.f;
+	for(int i = 0; i < 90; i++) {
+		npc_physics::stepCombatCameraAngularSpring(ang, vel, 1.f / 120.f);
+		peakPitch = std::max(peakPitch, ang.x);
+		CPPUNIT_ASSERT(ang.x >= -0.02f && ang.x <= 3.201f);
+	}
+	CPPUNIT_ASSERT(peakPitch >= 0.5f && peakPitch <= 3.201f);
+	CPPUNIT_ASSERT_DOUBLES_EQUAL(0.0, double(ang.x), 1e-3);
+}

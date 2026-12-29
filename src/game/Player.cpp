@@ -98,6 +98,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "graphics/GlobalFog.h"
 #include "graphics/GraphicsTypes.h"
 #include "graphics/Math.h"
+#include "graphics/RenderBatcher.h"
 #include "graphics/Renderer.h"
 #include "graphics/Vertex.h"
 #include "graphics/data/TextureContainer.h"
@@ -1778,6 +1779,27 @@ struct RemasterJumpState {
 
 RemasterJumpState s_remasterJump;
 
+struct BladeRibbonSample {
+	Vec3f base = Vec3f(0.f);
+	Vec3f tip = Vec3f(0.f);
+	GameInstant timestamp = 0;
+};
+
+struct RemasterCombatFeelState {
+	Vec3f camAngleDeg = Vec3f(0.f);
+	Vec3f camVelDeg = Vec3f(0.f);
+	long lastSwingDir = 0;
+	float lastWeaponWeight = 1.f;
+	GameInstant hitstopEnd = 0;
+	const ANIM_HANDLE * hitstopAnim = nullptr;
+	bool hitstopActive = false;
+	std::array<BladeRibbonSample, 14> ribbon{};
+	size_t ribbonCount = 0;
+	const ANIM_HANDLE * ribbonAnim = nullptr;
+};
+
+RemasterCombatFeelState s_remasterCombat;
+
 bool tryRemasterAirLedgeStepUp(const Vec3f & desiredDeltaXZ) {
 	if(!entities.player() || player.physics.velocity.y < -0.35f) {
 		return false;
@@ -1858,7 +1880,217 @@ float updatePlayerJumpCameraOffset(float dtSec) {
 }
 
 void resetPlayerJumpRemasterState() {
+	if(s_remasterCombat.hitstopActive && entities.player()) {
+		entities.player()->animlayer[1].flags &= ~EA_PAUSED;
+	}
 	s_remasterJump = RemasterJumpState{};
+	s_remasterCombat = RemasterCombatFeelState{};
+}
+
+void notifyPlayerCombatSwing(long strikeDir, float weaponWeightScale, float aimRatio) {
+	if(!config.input.remasterPhysics) {
+		return;
+	}
+	s_remasterCombat.lastSwingDir = strikeDir;
+	s_remasterCombat.lastWeaponWeight = glm::clamp(weaponWeightScale, 0.5f, 1.8f);
+	s_remasterCombat.camVelDeg += npc_physics::computeSwingCameraImpulse(
+		strikeDir, s_remasterCombat.lastWeaponWeight, aimRatio);
+	s_remasterCombat.camVelDeg = glm::clamp(s_remasterCombat.camVelDeg, Vec3f(-165.f), Vec3f(165.f));
+	s_remasterCombat.ribbonCount = 0;
+}
+
+void notifyPlayerCombatImpact(float damage, bool blockedOrWall, bool isCritical) {
+	if(!config.input.remasterPhysics) {
+		return;
+	}
+	const float w = s_remasterCombat.lastWeaponWeight;
+	const Vec3f swingImp = npc_physics::computeSwingCameraImpulse(s_remasterCombat.lastSwingDir, w, 0.85f);
+	
+	float hitstopMs = 0.f;
+	if(blockedOrWall) {
+		// Sharp metallic rebound opposite to the swing arc when clanging against armor or dungeon stone
+		s_remasterCombat.camVelDeg -= swingImp * 1.15f;
+		s_remasterCombat.camVelDeg.x -= 18.f * w;
+		hitstopMs = 24.f * w;
+	} else {
+		// Heavy meaty bite along the cut + slight downward weight
+		const float power = glm::clamp(0.65f + damage * 0.025f, 0.65f, 1.55f) * (isCritical ? 1.30f : 1.0f);
+		s_remasterCombat.camVelDeg += swingImp * (0.52f * power);
+		s_remasterCombat.camVelDeg.x += 16.f * power;
+		hitstopMs = glm::clamp((26.f + w * 10.f) * (isCritical ? 1.25f : 1.0f), 24.f, 48.f);
+	}
+	s_remasterCombat.camVelDeg = glm::clamp(s_remasterCombat.camVelDeg, Vec3f(-185.f), Vec3f(185.f));
+	
+	// Local weapon-only hitstop: pause ONLY player's weapon animlayer[1] for 24..48 ms so camera & 100+ FPS stay silky
+	if(Entity * playerIo = entities.player()) {
+		AnimLayer & layer1 = playerIo->animlayer[1];
+		if(layer1.cur_anim && hitstopMs > 0.f) {
+			layer1.flags |= EA_PAUSED;
+			s_remasterCombat.hitstopActive = true;
+			s_remasterCombat.hitstopAnim = layer1.cur_anim;
+			s_remasterCombat.hitstopEnd = g_gameTime.now() + std::chrono::milliseconds(int(std::lround(hitstopMs)));
+		}
+	}
+}
+
+void notifyPlayerBowRelease(float bowAimRatio) {
+	if(!config.input.remasterPhysics) {
+		return;
+	}
+	const float snap = glm::clamp(0.45f + bowAimRatio * 0.75f, 0.45f, 1.20f);
+	s_remasterCombat.camVelDeg.x -= 28.f * snap;
+	s_remasterCombat.camVelDeg.z += 8.f * snap;
+	s_remasterCombat.camVelDeg = glm::clamp(s_remasterCombat.camVelDeg, Vec3f(-165.f), Vec3f(165.f));
+}
+
+Anglef updatePlayerCombatCameraAngles(float dtSec) {
+	if(s_remasterCombat.hitstopActive) {
+		Entity * playerIo = entities.player();
+		if(!playerIo || !config.input.remasterPhysics || g_gameTime.isPaused()
+		   || playerIo->animlayer[1].cur_anim != s_remasterCombat.hitstopAnim
+		   || g_gameTime.now() >= s_remasterCombat.hitstopEnd) {
+			if(playerIo && playerIo->animlayer[1].cur_anim == s_remasterCombat.hitstopAnim) {
+				playerIo->animlayer[1].flags &= ~EA_PAUSED;
+			}
+			s_remasterCombat.hitstopActive = false;
+			s_remasterCombat.hitstopAnim = nullptr;
+		}
+	}
+	if(!config.input.remasterPhysics) {
+		s_remasterCombat.camAngleDeg = Vec3f(0.f);
+		s_remasterCombat.camVelDeg = Vec3f(0.f);
+		return Anglef();
+	}
+	npc_physics::stepCombatCameraAngularSpring(s_remasterCombat.camAngleDeg, s_remasterCombat.camVelDeg, dtSec);
+	return Anglef(s_remasterCombat.camAngleDeg.x,
+	              s_remasterCombat.camAngleDeg.y,
+	              s_remasterCombat.camAngleDeg.z);
+}
+
+void sampleAndRenderPlayerBladeRibbon() {
+	if(!config.input.remasterPhysics || !entities.player()) {
+		s_remasterCombat.ribbonCount = 0;
+		return;
+	}
+	Entity * playerIo = entities.player();
+	Entity * weapon = entities.get(player.equiped[EQUIP_SLOT_WEAPON]);
+	const AnimLayer & layer1 = playerIo->animlayer[1];
+	const GameInstant now = g_gameTime.now();
+	constexpr float kRibbonLifeMs = 95.f;
+	
+	bool activelySlashing = false;
+	if(weapon && weapon->obj && weapon->obj->vertexWorldPositions.size() > 1 && layer1.cur_anim && layer1.currentAltAnim()) {
+		const WeaponType wtype = ARX_EQUIPMENT_GetPlayerWeaponType();
+		AnimationNumber strikeBase = ANIM_NONE;
+		if(wtype == WEAPON_DAGGER) strikeBase = ANIM_DAGGER_STRIKE_LEFT;
+		else if(wtype == WEAPON_1H) strikeBase = ANIM_1H_STRIKE_LEFT;
+		else if(wtype == WEAPON_2H) strikeBase = ANIM_2H_STRIKE_LEFT;
+		
+		if(strikeBase != ANIM_NONE) {
+			for(long j = 0; j < 4; j++) {
+				if(layer1.cur_anim == playerIo->anims[strikeBase + j * 3]) {
+					const float totalMs = toMsf(layer1.currentAltAnim()->anim_time);
+					const float curMs = toMsf(layer1.ctime);
+					if(totalMs > 1.f && curMs >= totalMs * 0.16f && curMs <= totalMs * 0.80f) {
+						activelySlashing = true;
+					}
+					break;
+				}
+			}
+		}
+	}
+	
+	if(activelySlashing) {
+		if(s_remasterCombat.ribbonAnim != layer1.cur_anim) {
+			s_remasterCombat.ribbonAnim = layer1.cur_anim;
+			s_remasterCombat.ribbonCount = 0;
+		}
+		const EERIE_3DOBJ * wobj = weapon->obj;
+		const VertexId baseVid = wobj->origin ? wobj->origin : VertexId(0);
+		const Vec3f hiltPos = wobj->vertexWorldPositions[baseVid].v;
+		
+		VertexId tipVid = baseVid;
+		float maxDist2 = 0.f;
+		for(const EERIE_ACTIONLIST & action : wobj->actionlist) {
+			if(GetHitValue(action.name) > 0.f && size_t(action.idx) < wobj->vertexWorldPositions.size()) {
+				const float d2 = arx::distance2(hiltPos, wobj->vertexWorldPositions[action.idx].v);
+				if(d2 > maxDist2) {
+					maxDist2 = d2;
+					tipVid = action.idx;
+				}
+			}
+		}
+		if(maxDist2 < 16.f) {
+			for(VertexId vid : wobj->vertexlist.handles()) {
+				const float d2 = arx::distance2(hiltPos, wobj->vertexWorldPositions[vid].v);
+				if(d2 > maxDist2) {
+					maxDist2 = d2;
+					tipVid = vid;
+				}
+			}
+		}
+		
+		if(maxDist2 >= 25.f) {
+			const Vec3f tipPos = wobj->vertexWorldPositions[tipVid].v;
+			// Blade ribbon spans outer 65% of the blade toward the tip so hilt never smears
+			const Vec3f innerPos = glm::mix(hiltPos, tipPos, 0.35f);
+			const bool movedEnough = (s_remasterCombat.ribbonCount == 0)
+				|| arx::distance2(tipPos, s_remasterCombat.ribbon[0].tip) > 4.f;
+			if(movedEnough && isallfinite(innerPos) && isallfinite(tipPos)) {
+				const size_t newCount = std::min(s_remasterCombat.ribbonCount + 1, s_remasterCombat.ribbon.size());
+				for(size_t k = newCount - 1; k > 0; k--) {
+					s_remasterCombat.ribbon[k] = s_remasterCombat.ribbon[k - 1];
+				}
+				s_remasterCombat.ribbon[0] = { innerPos, tipPos, now };
+				s_remasterCombat.ribbonCount = newCount;
+			}
+		}
+	}
+	
+	// Expire old ribbon samples
+	while(s_remasterCombat.ribbonCount > 0
+	      && toMsf(now - s_remasterCombat.ribbon[s_remasterCombat.ribbonCount - 1].timestamp) > kRibbonLifeMs) {
+		s_remasterCombat.ribbonCount--;
+	}
+	if(s_remasterCombat.ribbonCount < 2) {
+		return;
+	}
+	
+	RenderMaterial mat;
+	mat.setBlendType(RenderMaterial::AlphaAdditive);
+	mat.setDepthTest(EXTERNALVIEW);
+	mat.setCulling(false);
+	
+	const bool isFiery = weapon && ((weapon->ioflags & IO_FIERY) != 0);
+	const Color3f edgeTint = isFiery ? Color3f(1.0f, 0.46f, 0.12f) : Color3f(0.66f, 0.75f, 0.90f);
+	const float peakAlpha = isFiery ? 0.46f : 0.24f;
+	
+	for(size_t k = 0; k + 1 < s_remasterCombat.ribbonCount; k++) {
+		const BladeRibbonSample & s0 = s_remasterCombat.ribbon[k];
+		const BladeRibbonSample & s1 = s_remasterCombat.ribbon[k + 1];
+		const float age0 = glm::clamp(1.f - toMsf(now - s0.timestamp) / kRibbonLifeMs, 0.f, 1.f);
+		const float age1 = glm::clamp(1.f - toMsf(now - s1.timestamp) / kRibbonLifeMs, 0.f, 1.f);
+		if(age0 <= 0.01f && age1 <= 0.01f) {
+			continue;
+		}
+		
+		const Color cTip0 = Color(Color4f(edgeTint, peakAlpha * age0 * age0));
+		const Color cTip1 = Color(Color4f(edgeTint, peakAlpha * age1 * age1));
+		const Color cBase0 = Color(Color4f(edgeTint * 0.35f, peakAlpha * 0.18f * age0 * age0));
+		const Color cBase1 = Color(Color4f(edgeTint * 0.35f, peakAlpha * 0.18f * age1 * age1));
+		
+		TexturedVertexUntransformed triA[3];
+		triA[0].p = s0.base; triA[0].color = cBase0.toRGBA();
+		triA[1].p = s0.tip;  triA[1].color = cTip0.toRGBA();
+		triA[2].p = s1.tip;  triA[2].color = cTip1.toRGBA();
+		drawTriangle(mat, triA);
+		
+		TexturedVertexUntransformed triB[3];
+		triB[0].p = s0.base; triB[0].color = cBase0.toRGBA();
+		triB[1].p = s1.tip;  triB[1].color = cTip1.toRGBA();
+		triB[2].p = s1.base; triB[2].color = cBase1.toRGBA();
+		drawTriangle(mat, triB);
+	}
 }
 
 static bool Valid_Jump_Pos() {

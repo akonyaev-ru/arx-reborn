@@ -473,4 +473,10 @@ void notifyPlayerCameraLanding(float impactVy);
 float updatePlayerJumpCameraOffset(float dtSec);
 void resetPlayerJumpRemasterState();
 
+void notifyPlayerCombatSwing(long strikeDir, float weaponWeightScale, float aimRatio);
+void notifyPlayerCombatImpact(float damage, bool blockedOrWall, bool isCritical = false);
+void notifyPlayerBowRelease(float bowAimRatio);
+Anglef updatePlayerCombatCameraAngles(float dtSec);
+void sampleAndRenderPlayerBladeRibbon();
+
 #endif // ARX_GAME_PLAYER_H

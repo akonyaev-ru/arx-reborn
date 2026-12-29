@@ -28,6 +28,8 @@ class NpcPhysicsTest final : public CppUnit::TestFixture {
 	CPPUNIT_TEST(wallSlidePreservesMomentumTest);
 	CPPUNIT_TEST(landingCameraSpringCriticalDampingTest);
 	CPPUNIT_TEST(propImpactStaggerAndFootKickTest);
+	CPPUNIT_TEST(closestPointOnTriangleGeometryTest);
+	CPPUNIT_TEST(combatCameraAngularSpringDampingTest);
 	CPPUNIT_TEST_SUITE_END();
 	
 public:
@@ -42,6 +44,8 @@ public:
 	void wallSlidePreservesMomentumTest();
 	void landingCameraSpringCriticalDampingTest();
 	void propImpactStaggerAndFootKickTest();
+	void closestPointOnTriangleGeometryTest();
+	void combatCameraAngularSpringDampingTest();
 	
 };
 

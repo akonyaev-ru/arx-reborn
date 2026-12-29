@@ -646,8 +646,13 @@ static void setupInteractiveNpcSandbox() {
 	player.m_attribute.constitution = std::max(player.m_attribute.constitution, 20.f);
 	player.m_skill.closeCombat = std::max(player.m_skill.closeCombat, 85.f);
 	player.m_skill.stealth = std::max(player.m_skill.stealth, 70.f);
+	player.m_skill.casting = std::max(player.m_skill.casting, 75.f);
+	player.m_attribute.mind = std::max(player.m_attribute.mind, 18.f);
 	player.lifePool.max = std::max(player.lifePool.max, 450.f);
 	player.lifePool.current = player.lifePool.max;
+	player.manaPool.max = player.m_manaMaxWithoutMods = std::max(player.manaPool.max, 250.f);
+	player.manaPool.current = player.manaPool.max;
+	player.rune_flags = RuneFlags::all();
 	
 	// Equip lit torch + 1H sword, and put 2H sword + throwable mugs in inventory
 	if(!player.torch) {
@@ -1608,9 +1613,15 @@ void ArxGame::updateFirstPersonCamera() {
 		g_playerCameraStablePos = g_playerCamera.m_pos = (g_playerCamera.m_pos + targetPos) * 0.5f;
 		g_playerCamera.angle = interpolate(g_playerCamera.angle, targetAngle, 0.1f);
 	} else if(config.input.remasterPhysics) {
-		const float camOffsetY = updatePlayerJumpCameraOffset(toS(g_platformTime.lastFrameDuration()));
+		const float frameDtSec = toS(g_platformTime.lastFrameDuration());
+		const float camOffsetY = updatePlayerJumpCameraOffset(frameDtSec);
 		g_playerCamera.m_pos.y += camOffsetY;
 		g_playerCameraStablePos.y += camOffsetY;
+		
+		const Anglef combatPunch = updatePlayerCombatCameraAngles(frameDtSec);
+		g_playerCamera.angle.setPitch(glm::clamp(g_playerCamera.angle.getPitch() + combatPunch.getPitch(), -89.f, 89.f));
+		g_playerCamera.angle.setYaw(MAKEANGLE(g_playerCamera.angle.getYaw() + combatPunch.getYaw()));
+		g_playerCamera.angle.setRoll(combatPunch.getRoll());
 	}
 	
 }

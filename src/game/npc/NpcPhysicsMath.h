@@ -372,6 +372,111 @@ inline constexpr float kHeavyInterruptPropImpulseThreshold = 215.f;
 	return Vec3f(kickDir.x * horizMag, upwardLift, kickDir.z * horizMag);
 }
 
+// ============================================================================
+// First-Person Melee Hit Geometry & Critically-Damped Combat Camera Feel
+// ============================================================================
+
+/*!
+ * Exact closest point on 3D triangle ABC to query point P (Christer Ericson Voronoi-region method).
+ * Replaces 2002 single-vertex (face.vid[0]) distance check so sword contacts register accurately across faces.
+ */
+[[nodiscard]] inline Vec3f closestPointOnTriangle(const Vec3f & p, const Vec3f & a,
+                                                  const Vec3f & b, const Vec3f & c) noexcept {
+	const Vec3f ab = b - a;
+	const Vec3f ac = c - a;
+	const Vec3f ap = p - a;
+	const float d1 = glm::dot(ab, ap);
+	const float d2 = glm::dot(ac, ap);
+	if(d1 <= 0.f && d2 <= 0.f) {
+		return a;
+	}
+	
+	const Vec3f bp = p - b;
+	const float d3 = glm::dot(ab, bp);
+	const float d4 = glm::dot(ac, bp);
+	if(d3 >= 0.f && d4 <= d3) {
+		return b;
+	}
+	
+	const float vc = d1 * d4 - d3 * d2;
+	if(vc <= 0.f && d1 >= 0.f && d3 <= 0.f) {
+		const float v = d1 / std::max(d1 - d3, 1e-6f);
+		return a + ab * v;
+	}
+	
+	const Vec3f cp = p - c;
+	const float d5 = glm::dot(ab, cp);
+	const float d6 = glm::dot(ac, cp);
+	if(d6 >= 0.f && d5 <= d6) {
+		return c;
+	}
+	
+	const float vb = d5 * d2 - d1 * d6;
+	if(vb <= 0.f && d2 >= 0.f && d6 <= 0.f) {
+		const float w = d2 / std::max(d2 - d6, 1e-6f);
+		return a + ac * w;
+	}
+	
+	const float va = d3 * d6 - d5 * d4;
+	if(va <= 0.f && (d4 - d3) >= 0.f && (d5 - d6) >= 0.f) {
+		const float w = (d4 - d3) / std::max((d4 - d3) + (d5 - d6), 1e-6f);
+		return b + (c - b) * w;
+	}
+	
+	const float denom = 1.f / std::max(va + vb + vc, 1e-6f);
+	const float v = vb * denom;
+	const float w = vc * denom;
+	return a + ab * v + ac * w;
+}
+
+/*!
+ * Computes 3-axis angular velocity impulse (deg/s: x=pitch, y=yaw, z=roll) for a first-person weapon swing.
+ * strikeDir: 0 = left slash, 1 = right slash, 2 = overhead/up slash, 3 = forward/down thrust.
+ */
+[[nodiscard]] inline Vec3f computeSwingCameraImpulse(long strikeDir, float weightScale, float aimRatio) noexcept {
+	const float charge = glm::clamp(0.55f + aimRatio * 0.65f, 0.55f, 1.30f) * glm::clamp(weightScale, 0.4f, 2.0f);
+	switch(strikeDir) {
+		case 0: // Left-to-right slash
+			return Vec3f(8.f, -26.f, -18.f) * charge;
+		case 1: // Right-to-left slash
+			return Vec3f(8.f, 26.f, 18.f) * charge;
+		case 2: // Overhead chop
+			return Vec3f(30.f, 0.f, 6.f) * charge;
+		default: // Forward thrust / underhand
+			return Vec3f(-22.f, 0.f, -5.f) * charge;
+	}
+}
+
+/*!
+ * Critically-damped 3D angular spring for crisp, non-oscillating first-person combat camera punch (clamped <= 3.2 deg).
+ */
+inline void stepCombatCameraAngularSpring(Vec3f & angleDeg, Vec3f & velDegPerSec, float dtSec) noexcept {
+	dtSec = glm::clamp(dtSec, 0.f, 0.05f);
+	if(dtSec <= 0.f) {
+		return;
+	}
+	if(glm::dot(angleDeg, angleDeg) < 1e-5f && glm::dot(velDegPerSec, velDegPerSec) < 1e-3f) {
+		angleDeg = Vec3f(0.f);
+		velDegPerSec = Vec3f(0.f);
+		return;
+	}
+	constexpr float kStiffness = 576.f; // omega_n = 24 rad/s (peak at ~42 ms, full settle in ~140 ms)
+	constexpr float kDamping = 50.4f;   // zeta = 1.05 (strictly non-oscillatory, zero motion sickness)
+	float remaining = dtSec;
+	while(remaining > 0.f) {
+		const float h = std::min(remaining, 0.004f);
+		const Vec3f acc = -kStiffness * angleDeg - kDamping * velDegPerSec;
+		velDegPerSec += acc * h;
+		angleDeg += velDegPerSec * h;
+		remaining -= h;
+	}
+	angleDeg = glm::clamp(angleDeg, Vec3f(-3.2f), Vec3f(3.2f));
+	if(glm::dot(angleDeg, angleDeg) < 1e-5f && glm::dot(velDegPerSec, velDegPerSec) < 1e-3f) {
+		angleDeg = Vec3f(0.f);
+		velDegPerSec = Vec3f(0.f);
+	}
+}
+
 } // namespace npc_physics
 
 #endif // ARX_GAME_NPC_NPCPHYSICSMATH_H

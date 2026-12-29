@@ -56,6 +56,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "audio/Audio.h"
 
 #include "core/Config.h"
+#include "core/Core.h"
 
 #include "game/EntityManager.h"
 #include "game/Inventory.h"
@@ -63,7 +64,11 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "game/Player.h"
 
 #include "graphics/Math.h"
+#include "graphics/Raycast.h"
+#include "graphics/data/Mesh.h"
 #include "graphics/particle/ParticleEffects.h"
+
+#include "gui/Menu.h"
 
 #include "io/resource/ResourcePath.h"
 #include "io/resource/PakReader.h"
@@ -72,9 +77,11 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 
 #include "platform/Platform.h"
 #include "platform/Thread.h"
+#include "platform/Time.h"
 #include "platform/profiler/Profiler.h"
 
 #include "scene/Interactive.h"
+#include "scene/Tiles.h"
 
 #include "util/String.h"
 
@@ -171,6 +178,12 @@ audio::MixerId ARX_SOUND_MixerMenuAmbiance;
 StaticSamples g_snd;
 
 static void ARX_SOUND_EnvironmentSet(const res::path & name);
+static void updateDynamicAcousticEnvironment(const Vec3f & listenerPos, bool forceImmediate);
+
+static std::string g_currentZoneAmbianceName;
+static std::string g_activeEnvironmentPreset;
+static PlatformInstant g_nextAcousticProbeTime = 0;
+static PlatformInstant g_lastEnvironmentSwitchTime = 0;
 static void ARX_SOUND_CreateEnvironments();
 static void ARX_SOUND_CreateStaticSamples();
 static void ARX_SOUND_ReleaseStaticSamples();
@@ -228,7 +241,13 @@ bool ARX_SOUND_Init() {
 void ARX_SOUND_SetReverb(bool enabled) {
 	audio::setReverbEnabled(enabled);
 	if(enabled) {
-		ARX_SOUND_EnvironmentSet("alley.aef");
+		g_activeEnvironmentPreset.clear();
+		if(g_camera) {
+			updateDynamicAcousticEnvironment(g_camera->m_pos, true);
+		} else {
+			ARX_SOUND_EnvironmentSet("stonecorridor.aef");
+			g_activeEnvironmentPreset = "stonecorridor.aef";
+		}
 	}
 }
 
@@ -281,6 +300,9 @@ void ARX_SOUND_SetListener(const Vec3f & position, const Vec3f & front, const Ve
 	
 	if(g_soundInitialized) {
 		audio::setListenerPosition(position, front, up);
+		if(config.audio.eax && ARXmenu.mode() != Mode_MainMenu) {
+			updateDynamicAcousticEnvironment(position, false);
+		}
 	}
 }
 
@@ -292,6 +314,139 @@ void ARX_SOUND_EnvironmentSet(const res::path & name) {
 			audio::setListenerEnvironment(e_id);
 		}
 	}
+}
+
+static const char * selectAcousticPresetForZoneAndRoom(std::string_view zoneAmb,
+                                                       float minSpanXZ, float avgHorizDist,
+                                                       float ceilingHeight, int woodHits) noexcept {
+	const auto has = [&](std::string_view token) {
+		return zoneAmb.find(token) != std::string_view::npos;
+	};
+	
+	// Warm furnished wood interiors (tavern, rebel camp living quarters)
+	if(has("tavern")) {
+		return (avgHorizDist > 520.f) ? "room.aef" : "livingroom.aef";
+	}
+	if(has("rebels") && woodHits >= 2) {
+		return "livingroom.aef";
+	}
+	
+	// Natural subterranean caverns, mines, crystal/lava/troll/worm caves
+	if(has("cave") || has("troll") || has("worm") || has("greu") || has("lava")) {
+		if(minSpanXZ < 220.f && ceilingHeight < 250.f) {
+			return "stonecorridor.aef";
+		}
+		return (avgHorizDist > 760.f || ceilingHeight > 520.f) ? "quarry.aef" : "cave.aef";
+	}
+	
+	// Grand crypts, Lich tomb, Temple of Akbaa, Noden
+	if(has("crypt") || has("temple") || has("akbaa") || has("noden") || has("important")) {
+		if(minSpanXZ < 230.f && ceilingHeight < 260.f) {
+			return "stonecorridor.aef";
+		}
+		if(avgHorizDist > 680.f || ceilingHeight > 460.f) {
+			return "concerthall.aef";
+		}
+		return (avgHorizDist > 400.f) ? "auditorium.aef" : "stoneroom.aef";
+	}
+	
+	// Castles & Order of Edurneum (Snake temple/castle)
+	if(has("castle") || has("snake")) {
+		if(minSpanXZ < 240.f) {
+			return (woodHits >= 1) ? "carpetedhallway.aef" : "hallway.aef";
+		}
+		return (avgHorizDist > 560.f || ceilingHeight > 430.f) ? "auditorium.aef" : "stoneroom.aef";
+	}
+	
+	// City of Arx & human outpost plazas
+	if(has("town") || has("outpost")) {
+		if(minSpanXZ < 260.f) {
+			return "alley.aef";
+		}
+		return (avgHorizDist > 580.f) ? "city.aef" : "stoneroom.aef";
+	}
+	
+	// Goblin prison, dwarf mines, bunker, and generic subterranean geometry classified by live 3D room volume
+	if(minSpanXZ < 235.f && avgHorizDist < 360.f) {
+		return (ceilingHeight < 210.f && minSpanXZ < 155.f) ? "sewerpipe.aef" : "stonecorridor.aef";
+	}
+	if(avgHorizDist > 640.f || ceilingHeight > 480.f) {
+		return "cave.aef";
+	}
+	if(avgHorizDist > 430.f) {
+		return "auditorium.aef";
+	}
+	return (woodHits >= 2) ? "room.aef" : "stoneroom.aef";
+}
+
+static void updateDynamicAcousticEnvironment(const Vec3f & listenerPos, bool forceImmediate) {
+	if(!g_soundInitialized || !config.audio.eax || !isallfinite(listenerPos)) {
+		return;
+	}
+	
+	const PlatformInstant now = platform::getTime();
+	if(!forceImmediate && now < g_nextAcousticProbeTime) {
+		return;
+	}
+	g_nextAcousticProbeTime = now + 350ms;
+	
+	// Underwater submersion switches immediately with zero hysteresis
+	if(g_tiles && EEIsUnderWater(listenerPos) != nullptr) {
+		if(g_activeEnvironmentPreset != "underwater.aef") {
+			ARX_SOUND_EnvironmentSet("underwater.aef");
+			g_activeEnvironmentPreset = "underwater.aef";
+			g_lastEnvironmentSwitchTime = now;
+		}
+		return;
+	}
+	
+	float avgHorizDist = 340.f;
+	float minSpanXZ = 340.f;
+	float ceilingHeight = 260.f;
+	int woodHits = 0;
+	
+	if(g_tiles) {
+		constexpr float kProbeMax = 1100.f;
+		const PolyType kIgnored = POLY_NOCOL | POLY_WATER | POLY_TRANS;
+		auto probeRay = [&](const Vec3f & dir, float maxDist) -> float {
+			RaycastResult r = raycastScene(listenerPos, listenerPos + dir * maxDist, kIgnored);
+			if(r.hit) {
+				if(r.hit->type & POLY_WOOD) {
+					woodHits++;
+				}
+				return glm::distance(listenerPos, r.pos);
+			}
+			return maxDist;
+		};
+		const float dPosX = probeRay(Vec3f( 1.f, 0.f,  0.f), kProbeMax);
+		const float dNegX = probeRay(Vec3f(-1.f, 0.f,  0.f), kProbeMax);
+		const float dPosZ = probeRay(Vec3f( 0.f, 0.f,  1.f), kProbeMax);
+		const float dNegZ = probeRay(Vec3f( 0.f, 0.f, -1.f), kProbeMax);
+		const float dUp   = probeRay(Vec3f( 0.f, -1.f, 0.f), 800.f);
+		const float dDown = probeRay(Vec3f( 0.f,  1.f, 0.f), 400.f);
+		
+		minSpanXZ = std::min(dPosX + dNegX, dPosZ + dNegZ);
+		avgHorizDist = 0.25f * (dPosX + dNegX + dPosZ + dNegZ);
+		ceilingHeight = dUp + std::min(dDown, 200.f);
+	}
+	
+	const char * targetPreset = selectAcousticPresetForZoneAndRoom(
+		g_currentZoneAmbianceName, minSpanXZ, avgHorizDist, ceilingHeight, woodHits);
+	
+	if(g_activeEnvironmentPreset == targetPreset) {
+		return;
+	}
+	
+	// Leaving underwater or forced change applies immediately; room transitions use 850 ms hysteresis
+	const bool leavingUnderwater = (g_activeEnvironmentPreset == "underwater.aef");
+	if(!forceImmediate && !leavingUnderwater && !g_activeEnvironmentPreset.empty()
+	   && (now - g_lastEnvironmentSwitchTime) < 850ms) {
+		return;
+	}
+	
+	ARX_SOUND_EnvironmentSet(targetPreset);
+	g_activeEnvironmentPreset = targetPreset;
+	g_lastEnvironmentSwitchTime = now;
 }
 
 static audio::SourcedSample ARX_SOUND_PlaySFX_int(audio::SampleHandle sample_id, const Vec3f * position,
@@ -730,7 +885,16 @@ bool ARX_SOUND_PlayZoneAmbiance(const res::path & name, SoundLoopMode loop, floa
 	if(name == "none") {
 		audio::ambianceStop(g_zoneAmbiance, AMBIANCE_FADE_TIME);
 		g_zoneAmbiance = AmbianceId();
+		g_currentZoneAmbianceName.clear();
+		if(g_camera && config.audio.eax) {
+			updateDynamicAcousticEnvironment(g_camera->m_pos, true);
+		}
 		return true;
+	}
+	
+	g_currentZoneAmbianceName = util::toLowercase(name.filename());
+	if(g_camera && config.audio.eax) {
+		updateDynamicAcousticEnvironment(g_camera->m_pos, true);
 	}
 	
 	res::path temp = res::path(name).set_ext("amb");
@@ -766,6 +930,7 @@ void ARX_SOUND_KillAmbiances() {
 	audio::deleteAmbianceAll();
 	
 	g_zoneAmbiance = AmbianceId();
+	g_currentZoneAmbianceName.clear();
 }
 
 AmbianceId ARX_SOUND_PlayMenuAmbiance(const res::path & ambiance_name) {

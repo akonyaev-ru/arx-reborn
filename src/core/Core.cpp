@@ -534,6 +534,7 @@ void ManageCombatModeAnimations() {
 					changeAnimation(io, 1, alist[ANIM_BARE_STRIKE_LEFT + j * 3]);
 					strikeSpeak(io);
 					SendIOScriptEvent(nullptr, io, SM_STRIKE, "bare");
+					notifyPlayerCombatSwing(j, 0.72f, player.m_strikeAimRatio);
 					player.m_weaponBlocked = AnimationDuration::ofRaw(-1); // TODO inband signaling AnimationDuration
 					player.m_strikeDirection = 0;
 					player.m_aimTime = 0;
@@ -563,6 +564,7 @@ void ManageCombatModeAnimations() {
 								
 								if(tryToDoDamage(io->obj->vertexWorldPositions[id].v, dmgs, 40, *entities.player())) {
 									player.m_weaponBlocked = layer1.ctime;
+									notifyPlayerCombatImpact(dmgs, false, false);
 								}
 								
 								ParticleSparkSpawnContinous(sphere.origin, unsigned(dmgs), Color3f(0.45f, 0.1f, 0.f).toRGB());
@@ -601,6 +603,7 @@ void ManageCombatModeAnimations() {
 					changeAnimation(io, 1, alist[ANIM_DAGGER_STRIKE_LEFT + j * 3]);
 					strikeSpeak(io);
 					SendIOScriptEvent(nullptr, io, SM_STRIKE, "dagger");
+					notifyPlayerCombatSwing(j, 0.68f, player.m_strikeAimRatio);
 					player.m_strikeDirection = 0;
 					player.m_aimTime = 0;
 				} else if(layer1.cur_anim == alist[ANIM_DAGGER_STRIKE_LEFT + j * 3]) {
@@ -653,6 +656,7 @@ void ManageCombatModeAnimations() {
 					changeAnimation(io, 1, alist[ANIM_1H_STRIKE_LEFT + j * 3]);
 					strikeSpeak(io);
 					SendIOScriptEvent(nullptr, io, SM_STRIKE, "1h");
+					notifyPlayerCombatSwing(j, 1.00f, player.m_strikeAimRatio);
 					player.m_strikeDirection = 0;
 					player.m_aimTime = 0;
 				} else if(layer1.cur_anim == alist[ANIM_1H_STRIKE_LEFT + j * 3]) {
@@ -705,6 +709,7 @@ void ManageCombatModeAnimations() {
 					changeAnimation(io, 1, alist[ANIM_2H_STRIKE_LEFT + j * 3]);
 					strikeSpeak(io);
 					SendIOScriptEvent(nullptr, io, SM_STRIKE, "2h");
+					notifyPlayerCombatSwing(j, 1.48f, player.m_strikeAimRatio);
 					player.m_strikeDirection = 0;
 					player.m_aimTime = 0;
 				} else if(layer1.cur_anim == alist[ANIM_2H_STRIKE_LEFT + j * 3]) {
@@ -855,6 +860,7 @@ void ManageCombatModeAnimations() {
 				SendIOScriptEvent(nullptr, io, SM_STRIKE, "bow");
 				StrikeAimtime();
 				player.m_strikeAimRatio = player.m_bowAimRatio;
+				notifyPlayerBowRelease(player.m_bowAimRatio);
 				Entity * quiver = getInventoryItemWithLowestDurability("arrows", 1.f);
 				float poisonous = 0.f;
 				

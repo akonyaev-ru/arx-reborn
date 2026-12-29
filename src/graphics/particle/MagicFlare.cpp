@@ -55,7 +55,7 @@ struct MagicFlare {
 	bool bDrawBitmap;
 };
 
-static const size_t g_magicFlaresMax = 500;
+static const size_t g_magicFlaresMax = 1400;
 static MagicFlare g_magicFlares[g_magicFlaresMax];
 static long g_magicFlaresCount = 0;
 
@@ -184,8 +184,9 @@ void AddFlare(const Vec2f & pos, float sm, short typ, Entity * io, bool bookDraw
 		flare.flags = 0;
 	}
 
-	flare.pos.x = pos.x - Random::getf(0.f, 4.f);
-	flare.pos.y = pos.y - Random::getf(0.f, 4.f);
+	const float uiScale = std::max(1.f, std::min(g_sizeRatio.x, g_sizeRatio.y));
+	flare.pos.x = pos.x + Random::getf(-2.f, 2.f) * uiScale;
+	flare.pos.y = pos.y + Random::getf(-2.f, 2.f) * uiScale;
 
 	if(!bookDraw) {
 		if(io) {
@@ -217,24 +218,25 @@ void AddFlare(const Vec2f & pos, float sm, short typ, Entity * io, bool bookDraw
 		default: arx_unreachable();
 	}
 	
+	const float sizeScale = bookDraw ? uiScale : 1.f;
 	if(typ == -1) {
 		float zz = eeMousePressed1() ? 0.29f : ((sm > 0.5f) ? Random::getf() : 1.f);
 		if(zz < 0.2f) {
 			flare.type = 2;
-			flare.size = Random::getf(42.f, 84.f);
+			flare.size = Random::getf(42.f, 84.f) * sizeScale;
 			flare.tolive = Random::get(1600000us, 3200000us);
 		} else if(zz < 0.5f) {
 			flare.type = 3;
-			flare.size = Random::getf(16.f, 68.f);
+			flare.size = Random::getf(16.f, 68.f) * sizeScale;
 			flare.tolive = Random::get(1600000us, 3200000us);
 		} else {
 			flare.type = 1;
-			flare.size = Random::getf(32.f, 56.f) * sm;
+			flare.size = Random::getf(32.f, 56.f) * sm * sizeScale;
 			flare.tolive = Random::get(3400000us, 4400000us);
 		}
 	} else {
 		flare.type = (Random::getf() > 0.8f) ? 1 : 4;
-		flare.size = Random::getf(64.f, 102.f) * sm;
+		flare.size = Random::getf(64.f, 102.f) * sm * sizeScale;
 		flare.tolive = Random::get(3400000us, 4400000us);
 	}
 	
@@ -285,8 +287,8 @@ static void AddLFlare(const Vec2f & pos, Entity * io) {
 
 void FlareLine(Vec2f tmpPos0, Vec2f tmpPos1, Entity * io) {
 	
-	static const int FLARELINESTEP = 7;
-	static const int FLARELINERND = 6;
+	static const int FLARELINESTEP = 5;
+	static const int FLARELINERND = 4;
 	
 	Vec2f d = tmpPos1 - tmpPos0;
 	Vec2f ad = glm::abs(d);

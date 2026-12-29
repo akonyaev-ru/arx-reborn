@@ -1367,6 +1367,7 @@ public:
 		
 		audio::HRTFStatus hrtf = audio::getHRTFStatus();
 		if(hrtf != audio::HRTFUnavailable) {
+			const bool isRu = (config.interface.language.compare(0, 2, "ru") == 0);
 			std::string_view label = getLocalised("system_menus_options_audio_hrtf");
 			auto slider = std::make_unique<CycleTextWidget>(sliderSize(), hFontMenu, label);
 			slider->valueChanged = [](int pos, std::string_view /* string */) {
@@ -1378,15 +1379,15 @@ public:
 				}
 				audio::setHRTFEnabled(config.audio.hrtf);
 			};
-			slider->addEntry("Disabled");
+			slider->addEntry(isRu ? "Выкл." : "Disabled");
 			if(config.audio.hrtf == audio::HRTFDisable || hrtf == audio::HRTFForbidden) {
 				slider->selectLast();
 			}
-			slider->addEntry("Automatic");
+			slider->addEntry(isRu ? "Авто" : "Automatic");
 			if(config.audio.hrtf == audio::HRTFDefault) {
 				slider->selectLast();
 			}
-			slider->addEntry("Enabled");
+			slider->addEntry(isRu ? "Вкл. (наушники)" : "On (Headphones)");
 			if(config.audio.hrtf == audio::HRTFEnable || hrtf == audio::HRTFRequired) {
 				slider->selectLast();
 			}

@@ -47,6 +47,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <limits>
 #include <vector>
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -64,6 +65,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "game/Player.h"
 #include "game/Spells.h"
 #include "game/npc/NpcPhysics.h"
+#include "game/npc/NpcPhysicsMath.h"
 
 #include "gui/Dragging.h"
 #include "gui/Interface.h"
@@ -545,6 +547,9 @@ float ARX_EQUIPMENT_ComputeDamages(Entity * io_source, Entity * io_target, float
 			Vec3f hitDir = io_target->pos - io_source->pos;
 			applyNpcHitImpulse(*io_target, hitDir, position ? position : &io_target->pos, std::max(dmgs, 6.f), true);
 		}
+		if(io_source == entities.player()) {
+			notifyPlayerCombatImpact(0.f, true, false);
+		}
 		return 0.f;
 	}
 	
@@ -554,6 +559,10 @@ float ARX_EQUIPMENT_ComputeDamages(Entity * io_source, Entity * io_target, float
 		
 		if(critical) {
 			dmgs *= 1.5f;
+		}
+		
+		if(io_source == entities.player() && io_target != entities.player()) {
+			notifyPlayerCombatImpact(dmgs, false, critical);
 		}
 		
 		if(io_target == entities.player()) {
@@ -657,16 +666,34 @@ bool ARX_EQUIPMENT_Strike_Check(Entity * io_source, Entity * io_weapon, float ra
 					}
 					
 					VertexId hitpoint;
-					float curdist = 999999.f;
+					Vec3f exactHitPos(0.f);
+					float curdist2 = std::numeric_limits<float>::max();
+					const bool useExactTri = isRemasterPhysicsEnabled();
 					for(const EERIE_FACE & face : target->obj->facelist) {
 						if(face.facetype & POLY_HIDE) {
 							continue;
 						}
-						float d = glm::distance(sphere.origin, target->obj->vertexWorldPositions[face.vid[0]].v);
-						if(d < curdist) {
-							arx_assume(face.vid[0]);
-							hitpoint = face.vid[0];
-							curdist = d;
+						if(useExactTri) {
+							const Vec3f & a = target->obj->vertexWorldPositions[face.vid[0]].v;
+							const Vec3f & b = target->obj->vertexWorldPositions[face.vid[1]].v;
+							const Vec3f & c = target->obj->vertexWorldPositions[face.vid[2]].v;
+							const Vec3f cp = npc_physics::closestPointOnTriangle(sphere.origin, a, b, c);
+							const float d2 = arx::distance2(sphere.origin, cp);
+							if(d2 < curdist2) {
+								arx_assume(face.vid[0]);
+								hitpoint = face.vid[0];
+								exactHitPos = cp;
+								curdist2 = d2;
+							}
+						} else {
+							const Vec3f & v0 = target->obj->vertexWorldPositions[face.vid[0]].v;
+							const float d2 = arx::distance2(sphere.origin, v0);
+							if(d2 < curdist2) {
+								arx_assume(face.vid[0]);
+								hitpoint = face.vid[0];
+								exactHitPos = v0;
+								curdist2 = d2;
+							}
 						}
 					}
 					if(!hitpoint) {
@@ -674,7 +701,7 @@ bool ARX_EQUIPMENT_Strike_Check(Entity * io_source, Entity * io_weapon, float ra
 					}
 					
 					Color color = (target->ioflags & IO_NPC) ? target->_npcdata->blood_color : Color::white;
-					Vec3f pos = target->obj->vertexWorldPositions[hitpoint].v;
+					Vec3f pos = exactHitPos;
 					
 					float dmgs = 0.f;
 					if(!(flags & 1)) {
@@ -822,6 +849,7 @@ bool ARX_EQUIPMENT_Strike_Check(Entity * io_source, Entity * io_weapon, float ra
 					}
 					
 					ARX_SOUND_PlayCollision(weapon_material, bkg_material, 1.f, 1.f, sphere.origin, io_source);
+					notifyPlayerCombatImpact(0.f, true, false);
 				}
 			}
 

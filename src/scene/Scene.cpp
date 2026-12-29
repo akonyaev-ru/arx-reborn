@@ -1636,6 +1636,7 @@ void ARX_SCENE_Render() {
 			PopAllTriangleListOpaque(render3D().depthTest(false), /*clear=*/false);
 		}
 		PopAllTriangleListOpaque();
+		sampleAndRenderPlayerBladeRibbon();
 	}
 	
 	eyeball.render();
