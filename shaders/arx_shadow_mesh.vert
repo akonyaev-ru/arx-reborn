@@ -1,8 +1,7 @@
 #version 450
 
 layout(location = 0) in vec3 in_pos;
-layout(location = 1) in vec3 in_norm;
-layout(location = 2) in vec2 in_uv0;
+layout(location = 1) in vec2 in_uv0;
 
 layout(set = 1, binding = 0) uniform ShadowMeshVsUniforms {
 	mat4 lightViewProj;

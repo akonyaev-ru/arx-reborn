@@ -115,3 +115,71 @@ jobs:
       with:
         name: ArxReborn-Windows-x64
         path: dist/ArxReborn-Windows-x64
+
+  linux-x64:
+    name: Linux x64 (GCC / SteamOS)
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install system dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          cmake ninja-build g++ pkg-config curl ca-certificates \
+          libboost-dev libfreetype-dev libepoxy-dev libglm-dev \
+          libcppunit-dev libopenal-dev zlib1g-dev \
+          libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+          libxi-dev libxfixes-dev libxss-dev libwayland-dev \
+          libxkbcommon-dev libdrm-dev libgbm-dev libasound2-dev \
+          libpulse-dev libudev-dev libvulkan-dev
+
+    - name: Cache SDL3 install
+      id: cache-sdl3
+      uses: actions/cache@v4
+      with:
+        path: /tmp/sdl3-install
+        key: linux-x64-sdl3-3.4.22
+
+    - name: Build SDL3 3.4.22
+      if: steps.cache-sdl3.outputs.cache-hit != 'true'
+      run: |
+        curl -sSL https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz -o /tmp/sdl3.tar.gz
+        tar -xzf /tmp/sdl3.tar.gz -C /tmp
+        cmake -G Ninja -S /tmp/SDL3-3.4.22 -B /tmp/sdl3-build \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_INSTALL_PREFIX=/tmp/sdl3-install \
+          -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF
+        cmake --build /tmp/sdl3-build -j "$(nproc)"
+        cmake --install /tmp/sdl3-build
+
+    - name: Configure, Build & Test Release
+      run: |
+        cmake -G Ninja -B build-release \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_PREFIX_PATH=/tmp/sdl3-install \
+          -DDEVELOPER=OFF \
+          -DBUILD_TESTS=ON \
+          -DWITH_SDL=3 \
+          -DWERROR=OFF \
+          -DBUILD_CRASHHANDLER=OFF \
+          -DBUILD_CRASHREPORTER=OFF \
+          -DBUILD_PROFILER=OFF \
+          -DINSTALL_BLENDER_PLUGIN=OFF
+        cmake --build build-release -j "$(nproc)"
+        LD_LIBRARY_PATH="/tmp/sdl3-install/lib:${LD_LIBRARY_PATH:-}" ./build-release/arxtest
+        mkdir -p dist/ArxReborn-Linux-x64/lib dist/ArxReborn-Linux-x64/data dist/ArxReborn-Linux-x64/tools
+        cp build-release/arx dist/ArxReborn-Linux-x64/
+        [ -f build-release/arxunpak ] && cp build-release/arxunpak dist/ArxReborn-Linux-x64/ || true
+        [ -f build-release/arxsavetool ] && cp build-release/arxsavetool dist/ArxReborn-Linux-x64/ || true
+        cp -a /tmp/sdl3-install/lib/libSDL3.so* dist/ArxReborn-Linux-x64/lib/
+        cp -R data/core dist/ArxReborn-Linux-x64/data/core
+        cp -R tools/remaster_textures tools/remaster_meshes dist/ArxReborn-Linux-x64/tools/
+        cp README.md LICENSE COPYING AUTHORS dist/ArxReborn-Linux-x64/
+
+    - name: Upload Linux x64 Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ArxReborn-Linux-x64
+        path: dist/ArxReborn-Linux-x64

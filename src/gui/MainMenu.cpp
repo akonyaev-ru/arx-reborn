@@ -1821,6 +1821,8 @@ public:
 		
 		addControlRow(CONTROLS_CUST_WEAPON,            "system_menus_options_input_customize_controls_weapon");
 		addControlRow(CONTROLS_CUST_UNEQUIPWEAPON,     "system_menus_options_input_customize_controls_unequipweapon");
+		addControlRow(CONTROLS_CUST_KICK,              "system_menus_options_input_customize_controls_kick");
+		addControlRow(CONTROLS_CUST_PARRY,             "system_menus_options_input_customize_controls_parry");
 		
 		addControlRow(CONTROLS_CUST_PREVIOUS,          "system_menus_options_input_customize_controls_previous");
 		addControlRow(CONTROLS_CUST_NEXT,              "system_menus_options_input_customize_controls_next");

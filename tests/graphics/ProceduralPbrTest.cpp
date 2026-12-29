@@ -43,6 +43,15 @@ void ProceduralPbrTest::whitelistClassifierRejectsUiFacesClothTest() {
 	CPPUNIT_ASSERT(classifyProceduralPbrMaterial("graph/obj3d/textures/l1_cavewater01.jpg") == ProceduralPbrMaterial::None);
 	CPPUNIT_ASSERT(classifyProceduralPbrMaterial("graph/particles/fire_spark.bmp") == ProceduralPbrMaterial::None);
 	CPPUNIT_ASSERT(classifyProceduralPbrMaterial("graph/obj3d/textures/item_sword[icon].bmp") == ProceduralPbrMaterial::None);
+	
+	// Audit regressions from real Arx Fatalis data.pak manifest
+	CPPUNIT_ASSERT(classifyProceduralPbrMaterial("graph/obj3d/textures/(fx)_cauldronsoup.bmp") == ProceduralPbrMaterial::None);
+	CPPUNIT_ASSERT(classifyProceduralPbrMaterial("graph/obj3d/textures/l7_cave_(flesh)_helm01.jpg") == ProceduralPbrMaterial::None);
+	CPPUNIT_ASSERT(classifyProceduralPbrMaterial("graph/obj3d/textures/item_plate_clean.bmp") == ProceduralPbrMaterial::None);
+	CPPUNIT_ASSERT(classifyProceduralPbrMaterial("graph/obj3d/textures/[stone]_dwarf_grid.jpg") == ProceduralPbrMaterial::StoneBrick);
+	CPPUNIT_ASSERT(classifyProceduralPbrMaterial("graph/obj3d/textures/l1_prison_[stone]_chain01.jpg") == ProceduralPbrMaterial::StoneBrick);
+	CPPUNIT_ASSERT(classifyProceduralPbrMaterial("graph/obj3d/textures/l2_stone_block01.jpg") == ProceduralPbrMaterial::StoneBrick);
+	CPPUNIT_ASSERT(classifyProceduralPbrMaterial("graph/obj3d/textures/item_lockpick1.bmp") == ProceduralPbrMaterial::Metal);
 }
 
 void ProceduralPbrTest::proceduralNormalAndOrmGenerationTest() {

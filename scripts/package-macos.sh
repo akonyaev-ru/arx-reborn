@@ -77,7 +77,10 @@ if command -v qlmanage >/dev/null 2>&1 && command -v sips >/dev/null 2>&1 && com
   fi
 fi
 
-cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
+APP_SHORT_VERSION="$(head -n 1 "$ROOT_DIR/VERSION" | awk '{print $NF}')"
+APP_BUNDLE_VERSION="$(echo "$APP_SHORT_VERSION" | sed -E 's/[^0-9.].*$//' ).0"
+
+cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -99,9 +102,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.5-beta</string>
+  <string>${APP_SHORT_VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>0.4.0</string>
+  <string>${APP_BUNDLE_VERSION}</string>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.role-playing-games</string>
   <key>LSMinimumSystemVersion</key>

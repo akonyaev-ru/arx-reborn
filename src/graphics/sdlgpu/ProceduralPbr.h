@@ -70,11 +70,12 @@ inline ProceduralPbrMaterial classifyProceduralPbrMaterial(std::string_view file
 	   || has("smoke") || has("spark") || has("magic") || has("spell") || has("halo")
 	   || has("blood") || has("decal") || has("shadow") || has("sky") || has("cloud")
 	   || has("(water)") || has("[water]") || has("_water") || has("cavewater") || has("gobwater")
-	   || has("[lava]") || has("(lava)") || has("lava")) {
+	   || has("[lava]") || has("(lava)") || has("lava")
+	   || has("(fx)") || has("[fx]") || has("fumet") || has("soup")) {
 		return ProceduralPbrMaterial::None;
 	}
 	
-	// Hard blacklist: faces, skin, eyes, hair, soft cloth & organic bodies (never add noisy sobel bumps)
+	// Hard blacklist: faces, skin, eyes, hair, flesh, ceramic plates, soft cloth & organic bodies
 	if(has("face") || has("head") || has("skin") || has("eye") || has("hair") || has("mouth")
 	   || has("beard") || has("hand") || has("body") || has("cloth") || has("robe")
 	   || has("dress") || has("shirt") || has("tunic") || has("pants") || has("cloak")
@@ -83,18 +84,35 @@ inline ProceduralPbrMaterial classifyProceduralPbrMaterial(std::string_view file
 	   || has("grass") || has("plant") || has("spider") || has("rat") || has("zombie")
 	   || has("lich") || has("chicken") || has("pig") || has("food") || has("bread")
 	   || has("meat") || has("cheese") || has("apple") || has("carrot") || has("scroll")
-	   || has("paper") || has("parchment") || has("book") || has("note")) {
+	   || has("paper") || has("parchment") || has("book") || has("note")
+	   || has("(flesh)") || has("[flesh]") || has("item_plate")) {
 		return ProceduralPbrMaterial::None;
 	}
 	
-	// Whitelist 1: Metals (weapons, armor, chainmail, iron doors, grates, gold, brass, locks)
-	if(has("[metal]") || has("[iron]") || has("[weapon]") || has("_metal") || has("metal_")
-	   || has("iron") || has("steel") || has("gold") || has("silver") || has("brass")
-	   || has("copper") || has("bronze") || has("armor") || has("armour") || has("helm")
-	   || has("chain") || has("mail") || has("plate") || has("shield") || has("sword")
+	// Step 1: Authoritative Arkane material tags embedded in Arx Fatalis texture names
+	if(has("[metal]") || has("(metal)") || has("[iron]") || has("(iron)")
+	   || has("[rusty]") || has("(rusty)") || has("[weapon]") || has("(weapon)")) {
+		return ProceduralPbrMaterial::Metal;
+	}
+	if(has("[ice]") || has("(ice)")) {
+		return ProceduralPbrMaterial::WetIce;
+	}
+	if(has("[wood]") || has("(wood)")) {
+		return ProceduralPbrMaterial::Wood;
+	}
+	if(has("[stone]") || has("(stone)") || has("[rock]") || has("(rock)")) {
+		return ProceduralPbrMaterial::StoneBrick;
+	}
+	
+	// Step 2: Whitelist for untagged Metals (weapons, armor, chainmail, iron doors, grates, gold, keys)
+	if(has("_metal") || has("metal_") || has("iron") || has("steel") || has("gold")
+	   || has("silver") || has("brass") || has("copper") || has("bronze")
+	   || has("armor") || has("armour") || has("helmet") || has("_helm") || has("chain")
+	   || has("mail") || has("plate_armor") || has("shield") || has("sword")
 	   || has("dagger") || has("sabre") || has("axe") || has("mace") || has("blade")
-	   || has("grate") || has("grid") || has("gate") || has("portcullis") || has("lock")
-	   || has("key") || has("anvil") || has("cauldron") || has("chest_metal") || has("fullmetal")) {
+	   || has("grate") || has("grid") || has("gate") || has("portcullis")
+	   || has("lockpick") || has("_lock") || has("key") || has("anvil")
+	   || has("chest_metal") || has("fullmetal")) {
 		return ProceduralPbrMaterial::Metal;
 	}
 	

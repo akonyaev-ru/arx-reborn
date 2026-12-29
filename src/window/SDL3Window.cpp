@@ -351,8 +351,15 @@ bool SDL3Window::initialize() {
 	if(m_gpuRenderer) {
 		usingGpu = initializeSDLGpu();
 		if(!usingGpu) {
-			LogError << "Failed to initialize SDL_GPU renderer";
-			return false;
+			if(autoRenderer) {
+				LogWarning << "SDL_GPU renderer unavailable (no Metal/Vulkan driver); falling back to OpenGL";
+				delete m_gpuRenderer;
+				m_gpuRenderer = nullptr;
+				m_renderer = new OpenGLRenderer;
+			} else {
+				LogError << "Failed to initialize SDL_GPU renderer";
+				return false;
+			}
 		}
 	}
 	

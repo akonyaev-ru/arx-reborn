@@ -85,7 +85,7 @@
 Все улучшения интерфейса управляются одним живым чекбоксом **«Удобства ремастера»** в *Настройки → Интерфейс* (выключение мгновенно возвращает классический HUD 2002 года).
 
 <p align="center">
-  <img src="docs/media/hud_qol_showcase.jpg" width="100%" alt="Light Gem, прекаст-слоты [1][2][3] и меню настроек интерфейса в Arx Reborn 0.4" />
+  <img src="docs/media/hud_qol_showcase.jpg" width="100%" alt="Light Gem, прекаст-слоты [1][2][3] и меню настроек интерфейса в Arx Reborn 0.5" />
 </p>
 
 - **Непрерывный индикатор освещённости (Light Gem):** при приседе, скрытном шаге, в тени или под невидимостью индикатор не исчезает при выходе на свет, а плавно показывает реальную видимость цветом силуэта и шкалой с белой риской порога обнаружения на `50%` (плюс оранжевое предупреждение, если зажжённый факел выдаёт игрока).
@@ -165,10 +165,11 @@ brew install cmake ninja boost freetype sdl3 libepoxy cppunit glm openal-soft
 <details>
 <summary><b>Технические детали, совместимость и состав проекта</b></summary>
 
-- **Стек:** C++20, CMake + Ninja, `SDL3` (`SDL_GPU` Metal/Vulkan + HiDPI), `OpenAL Soft` (`EFX` + `HRTF`), `FreeType`, `GLM`, `Boost`, `zlib`, `stb_image`, `CppUnit` (`54/54` автотестов в Debug и Release на macOS arm64 + Windows x64 CI).
+- **Стек:** C++20, CMake + Ninja, `SDL3` (`SDL_GPU` Metal/Vulkan с авто-откатом на OpenGL + HiDPI), `OpenAL Soft` (`EFX` + `HRTF`), `FreeType`, `GLM`, `Boost`, `zlib`, `stb_image`, `CppUnit` (`62+` автотестов в Debug и Release на macOS arm64 + Windows x64 + Linux x64 CI).
+- **Релизные архивы (`5.2 МБ`) vs локальный `4×` пак:** релизные архивы в GitHub Releases содержат сам движок с **Vanilla+ HDR / процедурным PBR и Contact Shadows прямо из оригинальных `.pak`** (без защищённых авторским правом ассетов); витринные скриншоты `4×` выше сняты с локальным паком, сгенерированным из легальной копии игры скриптами в `tools/`.
 - **Формат сохранений:** 100% совместимость с `SaveFormat v1.005` (`SAVED_MAX_PRECAST = 3`, физика NPC и QoL не меняют бинарный формат сохранений).
 - **Инструменты генерации ассетов:** `tools/remaster_textures/` (пайплайн `4×` PBR-текстур + конвертер `compress_dds.cpp` в `BC7/BC5/BC1` с `DDS_ALPHA_MODE_OPAQUE`) и `tools/remaster_meshes/` (`ftl_to_json.cpp` + `remaster_ftl_to_glb.py` для Blender 5.3).
-- **Платформы:** macOS 13+ Apple Silicon (`dist/Arx Reborn.app`, borderless fullscreen без захвата отдельного Space — `Cmd+Tab` работает мгновенно) и Windows x64 (`MSVC`, GitHub Actions CI).
+- **Платформы:** macOS 13+ Apple Silicon (`dist/Arx Reborn.app`, borderless fullscreen без захвата отдельного Space — `Cmd+Tab` работает мгновенно), Windows x64 (`MSVC`, Vulkan + авто-откат на OpenGL) и Linux x64 / SteamOS (`GCC`, GitHub Actions CI).
 
 </details>
 
