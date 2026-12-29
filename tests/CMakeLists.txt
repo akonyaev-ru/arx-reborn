@@ -20,6 +20,7 @@ set(arxtest_TESTCASES
 	
 	tests/gui/RemasterQoLTest.h
 	tests/gui/RemasterQoLTest.cpp
+	tests/input/GamepadMathTest.cpp
 	
 	tests/io/fs/FilePathTest.h
 	tests/io/fs/FilePathTest.cpp

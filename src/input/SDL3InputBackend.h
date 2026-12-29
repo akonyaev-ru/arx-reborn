@@ -40,6 +40,7 @@ class SDL3InputBackend final : public InputBackend {
 public:
 	
 	explicit SDL3InputBackend(SDL3Window * window);
+	~SDL3InputBackend() override;
 	
 	bool update() override;
 	
@@ -57,9 +58,23 @@ public:
 	void stopTextInput() override;
 	std::string getKeyName(Keyboard::Key key) const override;
 	
+	// Gamepad (native SDL3 Xbox / DualSense / Steam Deck)
+	bool isGamepadConnected() const override { return m_gamepad != nullptr; }
+	bool isGamepadActive() const override { return m_gamepad != nullptr && m_gamepadActive; }
+	bool isGamepadWheelHeld() const override { return m_gamepad != nullptr && m_gamepadWheelHeld; }
+	Vec2f getGamepadWheelAxis() const override { return m_gamepadWheelAxis; }
+	bool consumeGamepadWheelPrecastPress() override;
+	int consumeGamepadWheelPageDelta() override;
+	void rumbleGamepad(float lowFreq, float highFreq, u32 durationMs) override;
+	
 	void onEvent(const SDL_Event & event);
 	
 private:
+	
+	void openFirstAvailableGamepad();
+	void closeGamepad();
+	void updateGamepad(float dtSec);
+	void setGamepadVirtualButton(Mouse::Button btn, bool down, bool & prevState);
 	
 	SDL3Window * m_window;
 	
@@ -74,13 +89,30 @@ private:
 	Vec2f cursorRelFloat;
 	Vec2f cursorRelAccum;
 	bool cursorInWindow;
+	bool m_mouseRelativeMode;
 	bool keyStates[Keyboard::KeyCount];
+	bool gamepadKeyStates[Keyboard::KeyCount];
 	size_t clickCount[Mouse::ButtonCount];
 	size_t unclickCount[Mouse::ButtonCount];
 	
 	int currentWheel;
 	size_t currentClickCount[Mouse::ButtonCount];
 	size_t currentUnclickCount[Mouse::ButtonCount];
+	
+	// Native SDL3 Gamepad state
+	SDL_Gamepad * m_gamepad;
+	SDL_JoystickID m_gamepadId;
+	Uint64 m_lastUpdateNs;
+	bool m_gamepadActive;
+	bool m_gamepadWheelHeld;
+	Vec2f m_gamepadWheelAxis;
+	bool m_gamepadWheelPrecastPressed;
+	int m_gamepadWheelPageDelta;
+	bool m_gpRtDown;
+	bool m_gpLtDown;
+	bool m_gpSouthClickDown;
+	bool m_gpR3ClickDown;
+	Vec2f m_gpCursorFrac;
 	
 };
 

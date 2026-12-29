@@ -1917,12 +1917,14 @@ void notifyPlayerCombatImpact(float damage, bool blockedOrWall, bool isCritical)
 		s_remasterCombat.camVelDeg -= swingImp * 1.15f;
 		s_remasterCombat.camVelDeg.x -= 18.f * w;
 		hitstopMs = 24.f * w;
+		GInput->rumbleGamepad(0.20f, 0.55f, 90);
 	} else {
 		// Heavy meaty bite along the cut + slight downward weight
 		const float power = glm::clamp(0.65f + damage * 0.025f, 0.65f, 1.55f) * (isCritical ? 1.30f : 1.0f);
 		s_remasterCombat.camVelDeg += swingImp * (0.52f * power);
 		s_remasterCombat.camVelDeg.x += 16.f * power;
 		hitstopMs = glm::clamp((26.f + w * 10.f) * (isCritical ? 1.25f : 1.0f), 24.f, 48.f);
+		GInput->rumbleGamepad(glm::clamp(0.30f * power, 0.2f, 0.8f), glm::clamp(0.25f * power, 0.15f, 0.7f), isCritical ? 140 : 95);
 	}
 	s_remasterCombat.camVelDeg = glm::clamp(s_remasterCombat.camVelDeg, Vec3f(-185.f), Vec3f(185.f));
 	
@@ -2152,6 +2154,7 @@ bool tryTriggerPlayerCombatKick() {
 		s_remasterCombat.camVelDeg += Vec3f(22.f, -4.f, -10.f);
 		s_remasterCombat.camVelDeg = glm::clamp(s_remasterCombat.camVelDeg, Vec3f(-185.f), Vec3f(185.f));
 		notifyPlayerCombatImpact(8.f, false, false);
+		GInput->rumbleGamepad(0.55f, 0.35f, 120);
 	}
 	return true;
 }
@@ -2215,10 +2218,11 @@ bool tryConsumePlayerTimedParry(Entity * attacker, const Vec3f * hitPos) {
 	ParticleSparkSpawn(sparkPos, 28, Color::rgb(1.f, 0.90f, 0.55f).toRGB());
 	ARX_SOUND_PlayCollision("metal", "metal", 1.f, 1.15f, sparkPos, attacker);
 	
-	// Crisp metallic clash recoil + local weapon hitstop
+	// Crisp metallic clash recoil + local weapon hitstop + controller rumble
 	s_remasterCombat.camVelDeg += Vec3f(-24.f, 16.f, 26.f);
 	s_remasterCombat.camVelDeg = glm::clamp(s_remasterCombat.camVelDeg, Vec3f(-185.f), Vec3f(185.f));
 	notifyPlayerCombatImpact(0.f, true, true);
+	GInput->rumbleGamepad(0.35f, 0.85f, 160);
 	
 	const bool isRu = (config.interface.language.compare(0, 2, "ru") == 0);
 	notification_add(isRu ? "Парирование!" : "Parry!");

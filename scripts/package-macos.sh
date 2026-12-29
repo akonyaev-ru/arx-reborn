@@ -77,7 +77,7 @@ if command -v qlmanage >/dev/null 2>&1 && command -v sips >/dev/null 2>&1 && com
   fi
 fi
 
-APP_SHORT_VERSION="$(head -n 1 "$ROOT_DIR/VERSION" | awk '{print $NF}')"
+APP_SHORT_VERSION="$(head -n 1 "$REPO_ROOT/VERSION" | awk '{print $NF}')"
 APP_BUNDLE_VERSION="$(echo "$APP_SHORT_VERSION" | sed -E 's/[^0-9.].*$//' ).0"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST

@@ -145,9 +145,12 @@ bool SDL3Window::initializeFramework() {
 	
 	SDL_SetAppMetadata(arx_name.c_str(), arx_version.c_str(), "org.arxreborn.arx");
 	
-	if(!SDL_Init(SDL_INIT_VIDEO)) {
-		LogError << "Failed to initialize SDL3: " << SDL_GetError();
-		return false;
+	if(!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+		LogWarning << "SDL3 init with gamepad failed (" << SDL_GetError() << "), retrying video-only";
+		if(!SDL_Init(SDL_INIT_VIDEO)) {
+			LogError << "Failed to initialize SDL3: " << SDL_GetError();
+			return false;
+		}
 	}
 	
 	int ver = SDL_GetVersion();

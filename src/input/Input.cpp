@@ -1003,3 +1003,33 @@ bool Input::actionNowReleased(ControlAction actionId) const {
 	
 	return false;
 }
+
+bool Input::isGamepadConnected() const {
+	return backend && backend->isGamepadConnected();
+}
+
+bool Input::isGamepadActive() const {
+	return backend && backend->isGamepadActive();
+}
+
+bool Input::isGamepadWheelHeld() const {
+	return backend && backend->isGamepadWheelHeld();
+}
+
+Vec2f Input::getGamepadWheelAxis() const {
+	return backend ? backend->getGamepadWheelAxis() : Vec2f(0.f);
+}
+
+bool Input::consumeGamepadWheelPrecastPress() {
+	return backend && backend->consumeGamepadWheelPrecastPress();
+}
+
+int Input::consumeGamepadWheelPageDelta() {
+	return backend ? backend->consumeGamepadWheelPageDelta() : 0;
+}
+
+void Input::rumbleGamepad(float lowFreq, float highFreq, u32 durationMs) {
+	if(backend) {
+		backend->rumbleGamepad(lowFreq, highFreq, durationMs);
+	}
+}

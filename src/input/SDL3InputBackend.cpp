@@ -25,6 +25,7 @@
 
 #include <glm/glm.hpp>
 
+#include "input/GamepadMath.h"
 #include "io/log/Logger.h"
 #include "math/Rectangle.h"
 #include "platform/PlatformConfig.h"
@@ -44,7 +45,21 @@ SDL3InputBackend::SDL3InputBackend(SDL3Window * window)
 	, cursorRelFloat(0.f)
 	, cursorRelAccum(0.f)
 	, cursorInWindow(false)
+	, m_mouseRelativeMode(false)
 	, currentWheel(0)
+	, m_gamepad(nullptr)
+	, m_gamepadId(0)
+	, m_lastUpdateNs(SDL_GetTicksNS())
+	, m_gamepadActive(false)
+	, m_gamepadWheelHeld(false)
+	, m_gamepadWheelAxis(0.f)
+	, m_gamepadWheelPrecastPressed(false)
+	, m_gamepadWheelPageDelta(0)
+	, m_gpRtDown(false)
+	, m_gpLtDown(false)
+	, m_gpSouthClickDown(false)
+	, m_gpR3ClickDown(false)
+	, m_gpCursorFrac(0.f)
 {
 	
 	arx_assert(window != nullptr);
@@ -294,14 +309,218 @@ SDL3InputBackend::SDL3InputBackend(SDL3Window * window)
 	sdl3ToArxButton[SDL_BUTTON_X2] = Mouse::Button_4;
 	
 	std::fill_n(keyStates, std::size(keyStates), false);
+	std::fill_n(gamepadKeyStates, std::size(gamepadKeyStates), false);
 	std::fill_n(clickCount, std::size(clickCount), 0);
 	std::fill_n(unclickCount, std::size(unclickCount), 0);
 	std::fill_n(currentClickCount, std::size(currentClickCount), 0);
 	std::fill_n(currentUnclickCount, std::size(currentUnclickCount), 0);
 	
+	openFirstAvailableGamepad();
+	
+}
+
+SDL3InputBackend::~SDL3InputBackend() {
+	closeGamepad();
+}
+
+void SDL3InputBackend::openFirstAvailableGamepad() {
+	if(m_gamepad || !SDL_WasInit(SDL_INIT_GAMEPAD)) {
+		return;
+	}
+	int count = 0;
+	SDL_JoystickID * ids = SDL_GetGamepads(&count);
+	if(ids) {
+		for(int i = 0; i < count; i++) {
+			SDL_Gamepad * pad = SDL_OpenGamepad(ids[i]);
+			if(pad) {
+				m_gamepad = pad;
+				m_gamepadId = ids[i];
+				const char * name = SDL_GetGamepadName(pad);
+				LogInfo << "Connected SDL3 gamepad: " << (name ? name : "Unknown Gamepad");
+				break;
+			}
+		}
+		SDL_free(ids);
+	}
+}
+
+void SDL3InputBackend::closeGamepad() {
+	if(m_gamepad) {
+		SDL_CloseGamepad(m_gamepad);
+		m_gamepad = nullptr;
+		m_gamepadId = 0;
+	}
+	m_gamepadActive = false;
+	m_gamepadWheelHeld = false;
+	m_gamepadWheelAxis = Vec2f(0.f);
+	m_gamepadWheelPrecastPressed = false;
+	m_gamepadWheelPageDelta = 0;
+	std::fill_n(gamepadKeyStates, std::size(gamepadKeyStates), false);
+}
+
+void SDL3InputBackend::setGamepadVirtualButton(Mouse::Button btn, bool down, bool & prevState) {
+	if(down == prevState) {
+		return;
+	}
+	prevState = down;
+	const size_t i = btn - Mouse::ButtonBase;
+	if(down) {
+		clickCount[i]++;
+	} else {
+		unclickCount[i]++;
+	}
+}
+
+void SDL3InputBackend::updateGamepad(float dtSec) {
+	std::fill_n(gamepadKeyStates, std::size(gamepadKeyStates), false);
+	if(!m_gamepad) {
+		return;
+	}
+	
+	auto axisNorm = [&](SDL_GamepadAxis axis) -> float {
+		return float(SDL_GetGamepadAxis(m_gamepad, axis)) / 32767.f;
+	};
+	auto btn = [&](SDL_GamepadButton b) -> bool {
+		return SDL_GetGamepadButton(m_gamepad, b);
+	};
+	
+	const Vec2f leftRaw(axisNorm(SDL_GAMEPAD_AXIS_LEFTX), axisNorm(SDL_GAMEPAD_AXIS_LEFTY));
+	const Vec2f rightRaw(axisNorm(SDL_GAMEPAD_AXIS_RIGHTX), axisNorm(SDL_GAMEPAD_AXIS_RIGHTY));
+	const Vec2f left = gamepad_math::applyRadialDeadzone(leftRaw, 0.20f, 0.94f, 1.35f);
+	const Vec2f right = gamepad_math::applyRadialDeadzone(rightRaw, 0.16f, 0.94f, 1.65f);
+	const float lt = glm::clamp(axisNorm(SDL_GAMEPAD_AXIS_LEFT_TRIGGER), 0.f, 1.f);
+	const float rt = glm::clamp(axisNorm(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), 0.f, 1.f);
+	
+	const bool lb = btn(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+	const bool rb = btn(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+	const bool bSouth = btn(SDL_GAMEPAD_BUTTON_SOUTH);
+	const bool bEast = btn(SDL_GAMEPAD_BUTTON_EAST);
+	const bool bWest = btn(SDL_GAMEPAD_BUTTON_WEST);
+	const bool bNorth = btn(SDL_GAMEPAD_BUTTON_NORTH);
+	const bool bStart = btn(SDL_GAMEPAD_BUTTON_START);
+	const bool bBack = btn(SDL_GAMEPAD_BUTTON_BACK);
+	const bool bL3 = btn(SDL_GAMEPAD_BUTTON_LEFT_STICK);
+	const bool bR3 = btn(SDL_GAMEPAD_BUTTON_RIGHT_STICK);
+	const bool dUp = btn(SDL_GAMEPAD_BUTTON_DPAD_UP);
+	const bool dDown = btn(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+	const bool dLeft = btn(SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+	const bool dRight = btn(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+	
+	const bool anyInput = (glm::dot(left, left) > 0.001f || glm::dot(right, right) > 0.001f
+	                       || lt > 0.15f || rt > 0.15f
+	                       || lb || rb || bSouth || bEast || bWest || bNorth
+	                       || bStart || bBack || bL3 || bR3 || dUp || dDown || dLeft || dRight);
+	if(anyInput) {
+		m_gamepadActive = true;
+	}
+	
+	m_gamepadWheelHeld = lb;
+	if(m_gamepadWheelHeld) {
+		// While Magic Wheel is held, right stick (or left stick fallback) picks the spell slice
+		m_gamepadWheelAxis = (glm::dot(right, right) >= glm::dot(left, left)) ? right : left;
+	} else {
+		m_gamepadWheelAxis = Vec2f(0.f);
+	}
+	
+	auto setKey = [&](Keyboard::Key k, bool pressed) {
+		gamepadKeyStates[k - Keyboard::KeyBase] = pressed;
+	};
+	
+	// Left stick -> WASD locomotion (paused while aiming wheel with left stick)
+	if(!m_gamepadWheelHeld) {
+		setKey(Keyboard::Key_W, left.y < -0.22f);
+		setKey(Keyboard::Key_S, left.y > 0.22f);
+		setKey(Keyboard::Key_A, left.x < -0.22f);
+		setKey(Keyboard::Key_D, left.x > 0.22f);
+	}
+	
+	// Right stick -> smooth FPS camera look in relative mode, or virtual cursor in menus/inventory
+	if(!m_gamepadWheelHeld && glm::dot(right, right) > 1e-5f) {
+		if(m_mouseRelativeMode) {
+			const Vec2f camDelta = gamepad_math::computeGamepadCameraDelta(right, dtSec, 940.f, 700.f);
+			cursorRelAccum += camDelta;
+		} else if(m_window) {
+			const Vec2i winSize = m_window->getSize();
+			const float cursorSpeed = std::max(640.f, float(winSize.x) * 0.52f);
+			m_gpCursorFrac += right * (cursorSpeed * dtSec);
+			const int dx = int(std::trunc(m_gpCursorFrac.x));
+			const int dy = int(std::trunc(m_gpCursorFrac.y));
+			if(dx != 0 || dy != 0) {
+				m_gpCursorFrac.x -= float(dx);
+				m_gpCursorFrac.y -= float(dy);
+				const int nx = glm::clamp(cursorAbs.x + dx, 0, std::max(0, winSize.x - 1));
+				const int ny = glm::clamp(cursorAbs.y + dy, 0, std::max(0, winSize.y - 1));
+				setAbsoluteMouseCoords(nx, ny);
+				cursorInWindow = true;
+			}
+		}
+	}
+	
+	// Triggers & mouse-click bindings
+	setGamepadVirtualButton(Mouse::Button_0, rt > 0.38f, m_gpRtDown);
+	if(m_mouseRelativeMode) {
+		// In mouselook / combat: South = Jump, East = Crouch, LT = Parry, West = Kick/Use
+		setKey(Keyboard::Key_Spacebar, bSouth && !m_gamepadWheelHeld);
+		setKey(Keyboard::Key_C, bEast && !m_gamepadWheelHeld);
+		setKey(Keyboard::Key_F, bWest && !m_gamepadWheelHeld);
+		setKey(Keyboard::Key_V, lt > 0.38f && !m_gamepadWheelHeld);
+		setGamepadVirtualButton(Mouse::Button_0, false, m_gpSouthClickDown);
+		setGamepadVirtualButton(Mouse::Button_1, false, m_gpLtDown);
+	} else {
+		// In menus / inventory / free cursor: South = Left Click, LT = Right Click, East = Escape, West = Sort [R]
+		setGamepadVirtualButton(Mouse::Button_0, bSouth && !m_gamepadWheelHeld, m_gpSouthClickDown);
+		setGamepadVirtualButton(Mouse::Button_1, lt > 0.38f && !m_gamepadWheelHeld, m_gpLtDown);
+		setKey(Keyboard::Key_Escape, bEast && !m_gamepadWheelHeld);
+		setKey(Keyboard::Key_R, bWest && !m_gamepadWheelHeld);
+	}
+	
+	// R3 toggles mouselook / free-cursor cleanly for looting & inventory on couch/Deck
+	setGamepadVirtualButton(Mouse::Button_1, bR3, m_gpR3ClickDown);
+	
+	// Universal gameplay buttons
+	setKey(Keyboard::Key_Tab, rb && !m_gamepadWheelHeld);       // Draw / Sheathe Weapon
+	setKey(Keyboard::Key_T, bNorth && !m_gamepadWheelHeld);     // Torch
+	setKey(Keyboard::Key_LeftAlt, bL3 && !m_gamepadWheelHeld);  // [Alt] Loot Highlight
+	setKey(Keyboard::Key_I, bBack && !m_gamepadWheelHeld);      // Inventory
+	if(bStart) {
+		setKey(Keyboard::Key_Escape, true);                     // Pause Menu
+	}
+	if(!m_gamepadWheelHeld) {
+		setKey(Keyboard::Key_1, dUp);                           // Precast 1
+		setKey(Keyboard::Key_2, dLeft);                         // Precast 2
+		setKey(Keyboard::Key_3, dRight);                        // Precast 3
+		setKey(Keyboard::Key_H, dDown);                         // Drink Health Potion
+	}
+}
+
+bool SDL3InputBackend::consumeGamepadWheelPrecastPress() {
+	const bool v = m_gamepadWheelPrecastPressed;
+	m_gamepadWheelPrecastPressed = false;
+	return v;
+}
+
+int SDL3InputBackend::consumeGamepadWheelPageDelta() {
+	const int d = m_gamepadWheelPageDelta;
+	m_gamepadWheelPageDelta = 0;
+	return d;
+}
+
+void SDL3InputBackend::rumbleGamepad(float lowFreq, float highFreq, u32 durationMs) {
+	if(!m_gamepad || !m_gamepadActive) {
+		return;
+	}
+	const Uint16 low = Uint16(glm::clamp(lowFreq, 0.f, 1.f) * 65535.f);
+	const Uint16 high = Uint16(glm::clamp(highFreq, 0.f, 1.f) * 65535.f);
+	SDL_RumbleGamepad(m_gamepad, low, high, durationMs);
 }
 
 bool SDL3InputBackend::update() {
+	
+	const Uint64 nowNs = SDL_GetTicksNS();
+	const float dtSec = glm::clamp(float(double(nowNs - m_lastUpdateNs) * 1e-9), 0.f, 0.05f);
+	m_lastUpdateNs = nowNs;
+	
+	updateGamepad(dtSec);
 	
 	int wheelInt = int(std::trunc(wheelAccum));
 	currentWheel = wheelInt;
@@ -324,7 +543,8 @@ bool SDL3InputBackend::update() {
 
 bool SDL3InputBackend::setMouseMode(Mouse::Mode mode) {
 	
-	if(SDL_SetWindowRelativeMouseMode(m_window->m_window, mode == Mouse::Relative)) {
+	m_mouseRelativeMode = (mode == Mouse::Relative);
+	if(SDL_SetWindowRelativeMouseMode(m_window->m_window, m_mouseRelativeMode)) {
 		return true;
 	}
 	
@@ -365,7 +585,8 @@ void SDL3InputBackend::getMouseButtonClickCount(int buttonId, int & numClick, in
 
 bool SDL3InputBackend::isKeyboardKeyPressed(int keyId) const {
 	arx_assert(keyId >= Keyboard::KeyBase && keyId < Keyboard::KeyMax);
-	return keyStates[keyId - Keyboard::KeyBase];
+	const size_t idx = size_t(keyId - Keyboard::KeyBase);
+	return keyStates[idx] || gamepadKeyStates[idx];
 }
 
 void SDL3InputBackend::startTextInput(const Rect & box, TextInputHandler * handler) {
@@ -430,6 +651,7 @@ void SDL3InputBackend::onEvent(const SDL_Event & event) {
 		
 		case SDL_EVENT_KEY_DOWN:
 		case SDL_EVENT_KEY_UP: {
+			m_gamepadActive = false;
 			SDL_Scancode key = event.key.scancode;
 			if(size_t(key) < std::size(sdl3ToArxKey) && sdl3ToArxKey[size_t(key)] != Keyboard::Key_Invalid) {
 				Keyboard::Key arxkey = sdl3ToArxKey[size_t(key)];
@@ -492,6 +714,7 @@ void SDL3InputBackend::onEvent(const SDL_Event & event) {
 		
 		case SDL_EVENT_MOUSE_BUTTON_DOWN:
 		case SDL_EVENT_MOUSE_BUTTON_UP: {
+			m_gamepadActive = false;
 			Uint8 button = event.button.button;
 			if(button < std::size(sdl3ToArxButton) && sdl3ToArxButton[button] != Mouse::Button_Invalid) {
 				size_t i = sdl3ToArxButton[button] - Mouse::ButtonBase;
@@ -502,6 +725,42 @@ void SDL3InputBackend::onEvent(const SDL_Event & event) {
 				}
 			} else if(button != 0) {
 				LogWarning << "Unmapped SDL3 mouse button: " << int(button);
+			}
+			break;
+		}
+		
+		case SDL_EVENT_GAMEPAD_ADDED: {
+			if(!m_gamepad) {
+				SDL_Gamepad * pad = SDL_OpenGamepad(event.gdevice.which);
+				if(pad) {
+					m_gamepad = pad;
+					m_gamepadId = event.gdevice.which;
+					const char * name = SDL_GetGamepadName(pad);
+					LogInfo << "Hot-plugged SDL3 gamepad: " << (name ? name : "Unknown Gamepad");
+				}
+			}
+			break;
+		}
+		
+		case SDL_EVENT_GAMEPAD_REMOVED: {
+			if(m_gamepad && event.gdevice.which == m_gamepadId) {
+				LogInfo << "Disconnected SDL3 gamepad";
+				closeGamepad();
+				openFirstAvailableGamepad();
+			}
+			break;
+		}
+		
+		case SDL_EVENT_GAMEPAD_BUTTON_DOWN: {
+			m_gamepadActive = true;
+			if(m_gamepadWheelHeld) {
+				if(event.gbutton.button == SDL_GAMEPAD_BUTTON_WEST) {
+					m_gamepadWheelPrecastPressed = true;
+				} else if(event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
+					m_gamepadWheelPageDelta += 1;
+				} else if(event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_LEFT) {
+					m_gamepadWheelPageDelta -= 1;
+				}
 			}
 			break;
 		}

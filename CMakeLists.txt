@@ -1094,6 +1094,7 @@ set(GUI_SOURCES
 	src/gui/debug/DebugKeys.cpp
 	src/gui/debug/DebugPanel.cpp
 	src/gui/hud/HudCommon.cpp
+	src/gui/hud/MagicWheel.cpp
 	src/gui/hud/PlayerInventory.cpp
 	src/gui/hud/SecondaryInventory.cpp
 	src/gui/menu/MenuCursor.cpp

@@ -118,6 +118,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "gui/book/Book.h"
 #include "gui/Cursor.h"
 #include "gui/Hud.h"
+#include "gui/hud/MagicWheel.h"
 #include "gui/Interface.h"
 #include "gui/LoadLevelScreen.h"
 #include "gui/Logo.h"
@@ -1647,6 +1648,7 @@ void ArxGame::doFrame() {
 	
 	if(g_requestLevelInit) {
 		g_requestLevelInit = false;
+		g_magicWheelGui.reset();
 		levelInit();
 		if(g_cliRemasterPhysics.has_value()) {
 			config.input.remasterPhysics = *g_cliRemasterPhysics;
@@ -1708,6 +1710,10 @@ void ArxGame::doFrame() {
 				} else if(g_benchmarkUiMode == "inventory") {
 					g_miniMap.reveal();
 					SHOW_INGAME_MINIMAP = true;
+				} else if(g_benchmarkUiMode == "wheel") {
+					player.Interface &= ~INTER_INVENTORY;
+					player.manaPool.current = player.manaPool.max;
+					g_forceMagicWheel = true;
 				}
 			}
 			g_benchmarkUiMode.clear();
